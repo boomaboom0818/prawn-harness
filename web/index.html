@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Prawn · Study chat</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="mascot" viewBox="0 0 150 126">
+    <g fill="none" stroke="#382942" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M92 43Q118 -5 137 19M84 38Q76 10 57 12"/>
+      <path d="M44 58C35 91 70 98 84 85Q76 65 90 70Q101 74 101 85Q124 81 121 94Q117 107 95 103C58 136 -10 97 25 48Z" fill="#fa8667"/>
+      <path d="M18 68Q30 63 43 71M26 92L47 83M50 110L59 92M77 109L73 93M85 85L96 102"/>
+      <path d="M27 63C16 4 120 16 114 54L132 55C126 90 41 95 27 63Z" fill="#ff997e"/>
+      <path d="M38 47Q43 39 56 37" stroke="#ffd1ad" stroke-width="6"/>
+      <path d="M65 82Q63 90 53 89M75 82Q74 89 69 91"/>
+      <g fill="#382942" stroke="none"><ellipse cx="69" cy="56" rx="3.8" ry="6"/><ellipse cx="104" cy="56" rx="3.8" ry="6"/></g>
+      <path d="M81 63Q86 70 91 63"/>
+      <path d="M55 64h5M110 64h4" stroke="#ea5c54" stroke-width="5"/>
+      <path d="M15 11v14m-7-7h14M136 86v10m-5-5h10" stroke="#e09834"/>
+    </g>
+  </symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+  <symbol id="bubble" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 0-16 5l-1 4 5-1a9 9 0 0 0 12-8Z"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3m-5 4v7m4-7v7"/></symbol>
+  <symbol id="menu" viewBox="0 0 24 24"><path d="M3 5h18M3 12h18M3 19h18"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></symbol>
+</svg>
+<button id="shade" aria-label="Close menu" tabindex="-1" hidden></button>
+<aside id="sidebar" aria-label="Chat navigation">
+  <div class="brand"><svg aria-hidden="true"><use href="#mascot"/></svg>Prawn<button class="icon mobile" id="closeNav" aria-label="Close menu"><svg><use href="#close"/></svg></button></div>
+  <button id="new"><svg><use href="#plus"/></svg>New chat</button>
+  <h2>Recent chats</h2>
+  <nav id="recent" aria-label="Recent chats"></nav>
+  <p class="note">Chats stay in this window and disappear when you reload or close it.</p>
+</aside>
+<main>
+  <header>
+    <button class="icon mobile" id="openNav" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false"><svg><use href="#menu"/></svg></button>
+    <strong id="title">New chat</strong>
+    <span id="status" role="status">Connecting…</span>
+    <button id="reconnect" hidden>Reconnect</button>
+    <button class="icon" id="remove" title="Delete this chat" aria-label="Delete this chat" hidden><svg><use href="#trash"/></svg></button>
+  </header>
+  <section id="setup" aria-labelledby="setup-heading" hidden>
+    <svg aria-hidden="true" class="hero"><use href="#mascot"/></svg>
+    <h1 id="setup-heading">Welcome to Prawn</h1>
+    <p>Get the study assistant running on your computer. After setup, you can chat offline.</p>
+    <div class="setup-card">
+      <small>Recommended for this device</small>
+      <div class="model-row"><strong id="model"></strong><span id="size"></span></div>
+      <progress aria-label="Setup progress" hidden></progress>
+      <p id="setup-state" role="status"></p>
+      <p id="setup-error" role="alert" hidden></p>
+      <button id="download">Download and set up</button>
+    </div>
+  </section>
+  <div class="stage">
+    <section id="intro">
+      <svg aria-hidden="true" class="hero"><use href="#mascot"/></svg>
+      <h1>What are we learning?</h1>
+      <p id="subtitle">Ask a question or start with an example.</p>
+    </section>
+    <section id="thread" role="log" aria-label="Conversation" tabindex="0" hidden></section>
+    <div class="controls">
+      <div id="issue" role="alert" hidden><span></span><button id="retry">Retry</button></div>
+      <form>
+        <textarea rows="2" aria-label="Message Prawn" placeholder="Ask Prawn anything…" maxlength="4000" disabled></textarea>
+        <div class="actions"><small id="hint">Shift + Enter for a new line</small>
+          <button type="button" id="stop" hidden>Stop</button>
+          <button type="submit" id="send" aria-label="Send message" disabled><svg><use href="#arrow"/></svg></button>
+        </div>
+      </form>
+      <div id="examples"></div>
+    </div>
+  </div>
+  <footer id="notice">Check important answers against your course materials.</footer>
+</main>
+</body>
+</html>
