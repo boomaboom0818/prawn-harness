@@ -16,7 +16,7 @@ def question(content):
 class BackendTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, {"PRAWN_MODEL": "", "PRAWN_MODEL_PORT": "8080",
-                                                  "PRAWN_OPENCODE": sys.executable}))
+                                                  "PRAWN_MCP_PORT": "", "PRAWN_OPENCODE": sys.executable}))
         self.demo = Backend()
 
     def test_demo(self):
@@ -41,7 +41,7 @@ class BackendTests(unittest.TestCase):
     @patch("pathlib.Path.is_file", return_value=True)
     @patch("subprocess.run")
     def test_local(self, run, _file):
-        os.environ.update(PRAWN_MODEL="Test", OPENAI_API_KEY="fixture_secret")
+        os.environ.update(PRAWN_MODEL="prawn2b", OPENAI_API_KEY="fixture_secret")
         run.return_value = subprocess.CompletedProcess([], 0,
             b'{"type":"reasoning","part":{"text":"hidden"}}\n{"type":"text","part":{"text":"correct"}}')
         self.assertEqual(Backend().chat(question("test prompt")), "correct")
@@ -53,12 +53,13 @@ class BackendTests(unittest.TestCase):
         config = json.loads(kwargs["env"]["OPENCODE_CONFIG_CONTENT"])
         self.assertEqual(config["permission"], {"*": "deny"})
         self.assertEqual(config["enabled_providers"], ["prawn"])
-        self.assertEqual(config["provider"]["prawn"]["options"]["baseURL"], "http://127.0.0.1:8080/v1")
+        self.assertNotIn("provider", config)
+        self.assertEqual(kwargs["env"]["PRAWN_MODEL_PORT"], "8080")
 
     @patch("pathlib.Path.is_file", return_value=True)
     @patch("subprocess.run")
     def test_fail_closed(self, run, _file):
-        os.environ["PRAWN_MODEL"] = "Test"
+        os.environ["PRAWN_MODEL"] = "prawn2b"
         for port in ("0", "8080@evil", "65536"):
             os.environ["PRAWN_MODEL_PORT"] = port
             with self.assertRaises(RuntimeError):
@@ -71,8 +72,15 @@ class BackendTests(unittest.TestCase):
                 Backend().chat(question("hello"))
 
     def test_no_personal_runtime_fallback(self):
-        os.environ.update(PRAWN_MODEL="Test", OPENCODE_CONFIG="personal")
+        os.environ.update(PRAWN_MODEL="prawn2b", OPENCODE_CONFIG="personal")
         with patch("pathlib.Path.is_file", return_value=False), patch("subprocess.run") as run:
             with self.assertRaisesRegex(RuntimeError, "own runtime"):
                 Backend().chat(question("hello"))
             run.assert_not_called()
+
+    @patch("subprocess.run")
+    def test_no_other_models(self, run):
+        os.environ["PRAWN_MODEL"] = "another-model"
+        with self.assertRaises(RuntimeError):
+            Backend().chat(question("hello"))
+        run.assert_not_called()

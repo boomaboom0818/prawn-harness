@@ -248,11 +248,6 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     view().terminal.open()
   }
 
-  const chooseModel = () => {
-    void import("@/components/dialog-select-model").then((x) => {
-      dialog.show(() => <x.DialogSelectModel model={local.model} />)
-    })
-  }
 
   const chooseMcp = () => {
     void import("@/components/dialog-select-mcp").then((x) => {
@@ -501,14 +496,6 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
   ]
 
   const modelCmds = () => [
-    modelCommand({
-      id: "model.choose",
-      title: language.t("command.model.choose"),
-      description: language.t("command.model.choose.description"),
-      keybind: "mod+'",
-      slash: "model",
-      onSelect: chooseModel,
-    }),
     modelCommand({
       id: "model.variant.cycle",
       title: language.t("command.model.variant.cycle"),

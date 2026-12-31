@@ -104,6 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(409, "Please wait for the current answer.")
         try:
             reply = self.server.backend.chat(messages)
+            usage = getattr(self.server.backend, "usage", None)
         except (RuntimeError, ValueError) as exc:
             return self.error(502, str(exc))
         except Exception:
@@ -111,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.server.active = time.monotonic()
             self.server.busy.release()
-        self.send({"reply": reply})
+        self.send({"reply": reply, **({"usage": usage} if isinstance(usage, dict) else {})})
 
 
 def launch(url):

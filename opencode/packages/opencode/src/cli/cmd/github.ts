@@ -18,7 +18,6 @@ import type {
 } from "@octokit/webhooks-types"
 import { UI } from "../ui"
 import { cmd } from "./cmd"
-import { ModelsDev } from "../../provider/models"
 import { Instance } from "@/project/instance"
 import { bootstrap } from "../bootstrap"
 import { SessionShare } from "@/share/session"
@@ -212,38 +211,18 @@ export const GithubInstallCommand = cmd({
           const app = await getAppInfo()
           await installGitHubApp()
 
-          const providers = await ModelsDev.get().then((p) => {
-            // TODO: add guide for copilot, for now just hide it
-            delete p["github-copilot"]
-            return p
-          })
-
-          const provider = await promptProvider()
-          const model = await promptModel()
-          //const key = await promptKey()
-
+          const provider = "prawn"
+          const model = "prawn2b"
           await addWorkflowFiles()
           printNextSteps()
 
           function printNextSteps() {
-            let step2
-            if (provider === "amazon-bedrock") {
-              step2 =
-                "Configure OIDC in AWS - https://docs.github.com/en/actions/how-tos/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services"
-            } else {
-              step2 = [
-                `    2. Add the following secrets in org or repo (${app.owner}/${app.repo}) settings`,
-                "",
-                ...providers[provider].env.map((e) => `       - ${e}`),
-              ].join("\n")
-            }
-
             prompts.outro(
               [
                 "Next steps:",
                 "",
                 `    1. Commit the \`${WORKFLOW_FILE}\` file and push`,
-                step2,
+                "    2. Use a runner with the Prawn runtime installed.",
                 "",
                 "    3. Go to a GitHub issue and comment `/oc summarize` to see the agent in action",
                 "",
@@ -269,57 +248,6 @@ export const GithubInstallCommand = cmd({
               throw new UI.CancelledError()
             }
             return { owner: parsed.owner, repo: parsed.repo, root: Instance.worktree }
-          }
-
-          async function promptProvider() {
-            const priority: Record<string, number> = {
-              opencode: 0,
-              anthropic: 1,
-              openai: 2,
-              google: 3,
-            }
-            let provider = await prompts.select({
-              message: "Select provider",
-              maxItems: 8,
-              options: pipe(
-                providers,
-                values(),
-                sortBy(
-                  (x) => priority[x.id] ?? 99,
-                  (x) => x.name ?? x.id,
-                ),
-                map((x) => ({
-                  label: x.name,
-                  value: x.id,
-                  hint: priority[x.id] === 0 ? "recommended" : undefined,
-                })),
-              ),
-            })
-
-            if (prompts.isCancel(provider)) throw new UI.CancelledError()
-
-            return provider
-          }
-
-          async function promptModel() {
-            const providerData = providers[provider]!
-
-            const model = await prompts.select({
-              message: "Select model",
-              maxItems: 8,
-              options: pipe(
-                providerData.models,
-                values(),
-                sortBy((x) => x.name ?? x.id),
-                map((x) => ({
-                  label: x.name ?? x.id,
-                  value: x.id,
-                })),
-              ),
-            })
-
-            if (prompts.isCancel(model)) throw new UI.CancelledError()
-            return model
           }
 
           async function installGitHubApp() {
@@ -376,11 +304,6 @@ export const GithubInstallCommand = cmd({
           }
 
           async function addWorkflowFiles() {
-            const envStr =
-              provider === "amazon-bedrock"
-                ? ""
-                : `\n        env:${providers[provider].env.map((e) => `\n          ${e}: \${{ secrets.${e} }}`).join("")}`
-
             await Filesystem.write(
               path.join(app.root, WORKFLOW_FILE),
               `name: opencode
@@ -411,7 +334,7 @@ jobs:
           persist-credentials: false
 
       - name: Run opencode
-        uses: anomalyco/opencode/github@latest${envStr}
+        uses: anomalyco/opencode/github@latest
         with:
           model: ${provider}/${model}`,
             )
@@ -711,14 +634,7 @@ export const GithubRunCommand = cmd({
       process.exit(exitCode)
 
       function normalizeModel() {
-        const value = process.env["MODEL"]
-        if (!value) throw new Error(`Environment variable "MODEL" is not set`)
-
-        const { providerID, modelID } = Provider.parseModel(value)
-
-        if (!providerID.length || !modelID.length)
-          throw new Error(`Invalid model ${value}. Model must be in the format "provider/model".`)
-        return { providerID, modelID }
+        return Provider.parseModel("prawn/prawn2b")
       }
 
       function normalizeRunId() {

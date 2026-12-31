@@ -47,10 +47,7 @@ export function activate(context: vscode.ExtensionContext) {
     const port = Math.floor(Math.random() * (65535 - 16384 + 1)) + 16384
     const terminal = vscode.window.createTerminal({
       name: TERMINAL_NAME,
-      iconPath: {
-        light: vscode.Uri.file(context.asAbsolutePath("images/button-dark.svg")),
-        dark: vscode.Uri.file(context.asAbsolutePath("images/button-light.svg")),
-      },
+      iconPath: new vscode.ThemeIcon("comment-discussion"),
       location: {
         viewColumn: vscode.ViewColumn.Beside,
         preserveFocus: false,

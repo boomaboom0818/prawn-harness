@@ -1,25 +1,5 @@
-import type { Component, JSX } from "solid-js"
-import { createMemo, splitProps } from "solid-js"
-import sprite from "./provider-icons/sprite.svg"
-import { iconNames, type IconName } from "./provider-icons/types"
-
-export type ProviderIconProps = JSX.SVGElementTags["svg"] & {
-  id: string
-}
-
-export const ProviderIcon: Component<ProviderIconProps> = (props) => {
-  const [local, rest] = splitProps(props, ["id", "class", "classList"])
-  const resolved = createMemo(() => (iconNames.includes(local.id as IconName) ? local.id : "synthetic"))
-  return (
-    <svg
-      data-component="provider-icon"
-      {...rest}
-      classList={{
-        ...(local.classList ?? {}),
-        [local.class ?? ""]: !!local.class,
-      }}
-    >
-      <use href={`${sprite}#${resolved()}`} />
-    </svg>
-  )
+import type { JSX } from "solid-js"
+export type ProviderIconProps = JSX.SVGElementTags["svg"] & { id: string }
+export function ProviderIcon(props: ProviderIconProps) {
+  return <svg class={props.class} viewBox="0 0 16 16" aria-label="Prawn"><circle cx="8" cy="8" r="6" fill="currentColor" /></svg>
 }

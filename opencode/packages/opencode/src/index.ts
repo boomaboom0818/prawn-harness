@@ -12,7 +12,7 @@ const model = args[7]
 if (
   args.length !== 10 ||
   args.slice(0, 7).join(" ") !== "run --standalone --format json --agent student --model" ||
-  !/^prawn\/[A-Za-z0-9_.-]{1,128}$/.test(model) ||
+  model !== "prawn/prawn2b" ||
   args[8] !== "--title" ||
   args[9] !== "Study chat" ||
   !keys.every((key) => process.env[key] === root) ||
@@ -25,8 +25,9 @@ if (
   cfg.model !== model ||
   cfg.enabled_providers?.length !== 1 ||
   cfg.enabled_providers[0] !== "prawn" ||
-  cfg.provider?.prawn?.npm !== "@ai-sdk/openai-compatible" ||
-  !/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1$/.test(cfg.provider.prawn.options?.baseURL) ||
+  cfg.provider !== undefined ||
+  !/^[1-9]\d{0,4}$/.test(process.env.PRAWN_MODEL_PORT ?? "") ||
+  Number(process.env.PRAWN_MODEL_PORT) > 65535 ||
   cfg.permission?.["*"] !== "deny"
 )
   process.exit(2)
@@ -35,6 +36,6 @@ process.env.OPENCODE_PURE = "1"
 const text = await Bun.stdin.text()
 if (!text.trim()) process.exit(2)
 const { chat } = await import("./prawn")
-const answer = await chat(model, text)
-console.log(JSON.stringify({ type: "text", part: { text: answer } }))
+const { answer, usage } = await chat(model, text)
+console.log(JSON.stringify({ type: "text", part: { text: answer }, usage }))
 process.exit(0)

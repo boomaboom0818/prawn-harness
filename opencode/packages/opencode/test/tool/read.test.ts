@@ -260,7 +260,7 @@ describe("tool.read truncation", () => {
   it.live("truncates large file by bytes and sets truncated metadata", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
-      const base = yield* load(path.join(FIXTURES_DIR, "models-api.json"))
+      const base = JSON.stringify({ sample: "x".repeat(512) }, null, 2)
       const target = 60 * 1024
       const content = base.length >= target ? base : base.repeat(Math.ceil(target / base.length))
       yield* put(path.join(dir, "large.json"), content)

@@ -1,4 +1,4 @@
-﻿"use strict";
+"use strict";
 const $ = selector => document.querySelector(selector);
 const input = $("textarea"), thread = $("#thread"), chats = [];
 let active, pending, ready = false;
@@ -28,6 +28,15 @@ function controls() {
 }
 function render() {
   const {messages,error} = active;
+  const stats = active.stats || [];
+  const totals = stats.reduce((sum, turn) => ({
+    input: sum.input + turn.input, output: sum.output + turn.output,
+    tools: sum.tools + turn.tools, failed: sum.failed + (turn.failed || 0), complete: sum.complete && turn.complete
+  }), {input:0,output:0,tools:0,failed:0,complete:true});
+  $("#usage").hidden = !stats.length;
+  $("#usage").textContent = (totals.complete
+    ? totals.input.toLocaleString() + " input tokens ? " + totals.output.toLocaleString() + " output tokens"
+    : "Token count unavailable") + " ? " + totals.tools + " tool calls" + (totals.failed ? " ? " + totals.failed + " failed or denied" : "");
   $("#title").textContent = messages[0]?.content || "New chat";
   $("#remove").hidden = thread.hidden = !messages.length;
   $("#intro").hidden = !thread.hidden;
@@ -102,6 +111,7 @@ async function send() {
       cancel();
       return;
     }
+    if (data.usage) (active.stats ??= []).push(data.usage);
     messages.push({role:"assistant",content:data.reply});
     pending = null;
     render();

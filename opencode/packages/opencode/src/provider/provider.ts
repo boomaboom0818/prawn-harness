@@ -1,11 +1,8 @@
 import z from "zod"
-import { mapValues, mergeDeep } from "remeda"
 import { NamedError } from "@opencode-ai/util/error"
 import { type LanguageModelV3 } from "@ai-sdk/provider"
-import type { ModelsDev } from "./models"
 import { Effect, Layer, Context } from "effect"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
-import { ProviderTransform } from "./transform"
 import { ModelID, ProviderID } from "./schema"
 
 export namespace Provider {
@@ -110,114 +107,14 @@ export namespace Provider {
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/Provider") {}
 
-  function cost(c: ModelsDev.Model["cost"]): Model["cost"] {
-    const result: Model["cost"] = {
-      input: c?.input ?? 0,
-      output: c?.output ?? 0,
-      cache: {
-        read: c?.cache_read ?? 0,
-        write: c?.cache_write ?? 0,
-      },
-    }
-    if (c?.context_over_200k) {
-      result.experimentalOver200K = {
-        cache: {
-          read: c.context_over_200k.cache_read ?? 0,
-          write: c.context_over_200k.cache_write ?? 0,
-        },
-        input: c.context_over_200k.input,
-        output: c.context_over_200k.output,
-      }
-    }
-    return result
-  }
-
-  function fromModelsDevModel(provider: ModelsDev.Provider, model: ModelsDev.Model): Model {
-    const m: Model = {
-      id: ModelID.make(model.id),
-      providerID: ProviderID.make(provider.id),
-      name: model.name,
-      family: model.family,
-      api: {
-        id: model.id,
-        url: model.provider?.api ?? provider.api!,
-        npm: model.provider?.npm ?? provider.npm ?? "@ai-sdk/openai-compatible",
-      },
-      status: model.status ?? "active",
-      headers: {},
-      options: {},
-      cost: cost(model.cost),
-      limit: {
-        context: model.limit.context,
-        input: model.limit.input,
-        output: model.limit.output,
-      },
-      capabilities: {
-        temperature: model.temperature,
-        reasoning: model.reasoning,
-        attachment: model.attachment,
-        toolcall: model.tool_call,
-        input: {
-          text: model.modalities?.input?.includes("text") ?? false,
-          audio: model.modalities?.input?.includes("audio") ?? false,
-          image: model.modalities?.input?.includes("image") ?? false,
-          video: model.modalities?.input?.includes("video") ?? false,
-          pdf: model.modalities?.input?.includes("pdf") ?? false,
-        },
-        output: {
-          text: model.modalities?.output?.includes("text") ?? false,
-          audio: model.modalities?.output?.includes("audio") ?? false,
-          image: model.modalities?.output?.includes("image") ?? false,
-          video: model.modalities?.output?.includes("video") ?? false,
-          pdf: model.modalities?.output?.includes("pdf") ?? false,
-        },
-        interleaved: model.interleaved ?? false,
-      },
-      release_date: model.release_date,
-      variants: {},
-    }
-
-    m.variants = mapValues(ProviderTransform.variants(m), (v) => v)
-
-    return m
-  }
-
-  export function fromModelsDevProvider(provider: ModelsDev.Provider): Info {
-    const models: Record<string, Model> = {}
-    for (const [key, model] of Object.entries(provider.models)) {
-      models[key] = fromModelsDevModel(provider, model)
-      for (const [mode, opts] of Object.entries(model.experimental?.modes ?? {})) {
-        const id = `${model.id}-${mode}`
-        const m = fromModelsDevModel(provider, model)
-        m.id = ModelID.make(id)
-        m.name = `${model.name} ${mode[0].toUpperCase()}${mode.slice(1)}`
-        if (opts.cost) m.cost = mergeDeep(m.cost, cost(opts.cost))
-        // convert body params to camelCase for ai sdk compatibility
-        if (opts.provider?.body)
-          m.options = Object.fromEntries(
-            Object.entries(opts.provider.body).map(([k, v]) => [k.replace(/_([a-z])/g, (_, c) => c.toUpperCase()), v]),
-          )
-        if (opts.provider?.headers) m.headers = opts.provider.headers
-        models[id] = m
-      }
-    }
-    return {
-      id: ProviderID.make(provider.id),
-      source: "custom",
-      name: provider.name,
-      env: provider.env ?? [],
-      options: {},
-      models,
-    }
-  }
-
   // The launcher supplies a single local model. Never resolve credentials, scan
   // provider catalogs, install SDKs or redirect requests to another endpoint.
   export const defaultLayer = Layer.sync(Service, () => {
     const cfg = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? "{}")
-    const url = cfg.provider?.prawn?.options?.baseURL
-    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1$/.test(url) || !/^prawn\/[A-Za-z0-9_.-]{1,128}$/.test(cfg.model))
+    const port = process.env.PRAWN_MODEL_PORT ?? ""
+    if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535 || cfg.model !== "prawn/prawn2b")
       throw new Error("Missing local Prawn configuration")
+    const url = "http://127.0.0.1:" + port + "/v1"
     const { providerID, modelID } = parseModel(cfg.model)
     const text = { text: true, image: false, audio: false, video: false, pdf: false }
     const model: Model = {
@@ -231,7 +128,7 @@ export namespace Provider {
         attachment: false,
         reasoning: false,
         interleaved: false,
-        toolcall: false,
+        toolcall: true,
         temperature: true,
       },
       limit: { context: 4096, output: 1024 },

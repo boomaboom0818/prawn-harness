@@ -1,3 +1,4 @@
+import { studentTools } from "../student/tools"
 import path from "path"
 import os from "os"
 import z from "zod"
@@ -1388,7 +1389,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 auto: task.auto,
                 overflow: task.overflow,
               })
-              if (student || result === "stop") break
+              if ((student && step >= 5) || result === "stop") break
               continue
             }
 
@@ -1439,7 +1440,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               const lastUserMsg = msgs.findLast((m) => m.info.role === "user")
               const bypassAgentCheck = lastUserMsg?.parts.some((p) => p.type === "agent") ?? false
 
-              const tools: Record<string, AITool> = student ? {} : yield* resolveTools({
+              const tools: Record<string, AITool> = student ? (step <= 4 ? studentTools() : {}) : yield* resolveTools({
                 agent,
                 session,
                 model,
@@ -1524,7 +1525,7 @@ NOTE: At any point in time through this workflow you should feel free to ask the
                 }
               }
 
-              if (student || result === "stop") return "break" as const
+              if ((student && step >= 5) || result === "stop") return "break" as const
               if (result === "compact") {
                 yield* compaction.create({
                   sessionID,

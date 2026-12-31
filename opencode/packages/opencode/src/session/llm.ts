@@ -2,8 +2,7 @@ import { Provider } from "@/provider/provider"
 import { Log } from "@/util/log"
 import { Context, Effect, Layer, Record } from "effect"
 import * as Stream from "effect/Stream"
-import { streamText, wrapLanguageModel, type ModelMessage, type Tool } from "ai"
-import { mergeDeep, pipe } from "remeda"
+import { streamText, type ModelMessage, type Tool } from "ai"
 import { ProviderTransform } from "@/provider/transform"
 import type { Agent } from "@/agent/agent"
 import type { MessageV2 } from "./message-v2"
@@ -92,23 +91,6 @@ export namespace LLM {
           system.push(header, rest.join("\n"))
         }
 
-        const variant =
-          !input.small && input.model.variants && input.user.model.variant
-            ? input.model.variants[input.user.model.variant]
-            : {}
-        const base = input.small
-          ? ProviderTransform.smallOptions(input.model)
-          : ProviderTransform.options({
-              model: input.model,
-              sessionID: input.sessionID,
-              providerOptions: item.options,
-            })
-        const options: Record<string, any> = pipe(
-          base,
-          mergeDeep(input.model.options),
-          mergeDeep(input.agent.options),
-          mergeDeep(variant),
-        )
         const messages: ModelMessage[] = [
           ...system.map((content): ModelMessage => ({ role: "system", content })),
           ...input.messages,
@@ -124,13 +106,8 @@ export namespace LLM {
             message: input.user,
           },
           {
-            temperature: input.model.capabilities.temperature
-              ? (input.agent.temperature ?? ProviderTransform.temperature(input.model))
-              : undefined,
-            topP: input.agent.topP ?? ProviderTransform.topP(input.model),
-            topK: ProviderTransform.topK(input.model),
+            temperature: input.agent.temperature,
             maxOutputTokens: ProviderTransform.maxOutputTokens(input.model),
-            options,
           },
         )
 
@@ -142,9 +119,6 @@ export namespace LLM {
             })
           },
           temperature: params.temperature,
-          topP: params.topP,
-          topK: params.topK,
-          providerOptions: ProviderTransform.providerOptions(input.model, params.options),
           activeTools: Object.keys(tools).filter((x) => x !== "invalid"),
           tools,
           toolChoice: input.toolChoice,
@@ -152,21 +126,7 @@ export namespace LLM {
           abortSignal: input.abort,
           maxRetries: input.retries ?? 0,
           messages,
-          model: wrapLanguageModel({
-            model: language,
-            middleware: [
-              {
-                specificationVersion: "v3" as const,
-                async transformParams(args) {
-                  if (args.type === "stream") {
-                    // @ts-expect-error
-                    args.params.prompt = ProviderTransform.message(args.params.prompt, input.model, options)
-                  }
-                  return args.params
-                },
-              },
-            ],
-          }),
+          model: language,
         })
       })
 
@@ -200,17 +160,5 @@ export namespace LLM {
       Permission.merge(input.agent.permission, input.permission ?? []),
     )
     return Record.filter(input.tools, (_, k) => input.user.tools?.[k] !== false && !disabled.has(k))
-  }
-
-  // Check if messages contain any tool-call content
-  // Used to determine if a dummy tool should be added for LiteLLM proxy compatibility
-  export function hasToolCalls(messages: ModelMessage[]): boolean {
-    for (const msg of messages) {
-      if (!Array.isArray(msg.content)) continue
-      for (const part of msg.content) {
-        if (part.type === "tool-call" || part.type === "tool-result") return true
-      }
-    }
-    return false
   }
 }

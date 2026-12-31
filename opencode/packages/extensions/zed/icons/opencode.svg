@@ -1,3 +1,14 @@
-<svg width="16" height="16" viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-<path fill-rule="evenodd" clip-rule="evenodd" d="M13 14H3V2H13V14ZM10.5 4.4H5.5V11.6H10.5V4.4Z" fill="#C4CAD4"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" id="mascot" viewBox="0 0 150 126">
+    <g fill="none" stroke="#382942" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M92 43Q118 -5 137 19M84 38Q76 10 57 12"/>
+      <path d="M44 58C35 91 70 98 84 85Q76 65 90 70Q101 74 101 85Q124 81 121 94Q117 107 95 103C58 136 -10 97 25 48Z" fill="#fa8667"/>
+      <path d="M18 68Q30 63 43 71M26 92L47 83M50 110L59 92M77 109L73 93M85 85L96 102"/>
+      <path d="M27 63C16 4 120 16 114 54L132 55C126 90 41 95 27 63Z" fill="#ff997e"/>
+      <path d="M38 47Q43 39 56 37" stroke="#ffd1ad" stroke-width="6"/>
+      <path d="M65 82Q63 90 53 89M75 82Q74 89 69 91"/>
+      <g fill="#382942" stroke="none"><ellipse cx="69" cy="56" rx="3.8" ry="6"/><ellipse cx="104" cy="56" rx="3.8" ry="6"/></g>
+      <path d="M81 63Q86 70 91 63"/>
+      <path d="M55 64h5M110 64h4" stroke="#ea5c54" stroke-width="5"/>
+      <path d="M15 11v14m-7-7h14M136 86v10m-5-5h10" stroke="#e09834"/>
+    </g>
+  </svg>

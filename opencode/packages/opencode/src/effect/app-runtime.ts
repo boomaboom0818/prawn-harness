@@ -4,7 +4,6 @@ import { Observability } from "./oltp"
 
 import { AppFileSystem } from "@/filesystem"
 import { Bus } from "@/bus"
-import { Auth } from "@/auth"
 import { Account } from "@/account"
 import { Config } from "@/config/config"
 import { Git } from "@/git"
@@ -16,7 +15,6 @@ import { Storage } from "@/storage/storage"
 import { Snapshot } from "@/snapshot"
 import { Plugin } from "@/plugin"
 import { Provider } from "@/provider/provider"
-import { ProviderAuth } from "@/provider/auth"
 import { Agent } from "@/agent/agent"
 import { Skill } from "@/skill"
 import { Discovery } from "@/skill/discovery"
@@ -44,7 +42,6 @@ import { Project } from "@/project/project"
 import { Vcs } from "@/project/vcs"
 import { Worktree } from "@/worktree"
 import { Pty } from "@/pty"
-import { Installation } from "@/installation"
 import { ShareNext } from "@/share/share-next"
 import { SessionShare } from "@/share/session"
 
@@ -52,7 +49,6 @@ export const AppLayer = Layer.mergeAll(
   Observability.layer,
   AppFileSystem.defaultLayer,
   Bus.defaultLayer,
-  Auth.defaultLayer,
   Account.defaultLayer,
   Config.defaultLayer,
   Git.defaultLayer,
@@ -64,7 +60,6 @@ export const AppLayer = Layer.mergeAll(
   Snapshot.defaultLayer,
   Plugin.defaultLayer,
   Provider.defaultLayer,
-  ProviderAuth.defaultLayer,
   Agent.defaultLayer,
   Skill.defaultLayer,
   Discovery.defaultLayer,
@@ -92,7 +87,6 @@ export const AppLayer = Layer.mergeAll(
   Vcs.defaultLayer,
   Worktree.defaultLayer,
   Pty.defaultLayer,
-  Installation.defaultLayer,
   ShareNext.defaultLayer,
   SessionShare.defaultLayer,
 )

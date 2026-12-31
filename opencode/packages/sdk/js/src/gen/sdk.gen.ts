@@ -118,14 +118,6 @@ import type {
   ConfigProvidersResponses,
   ProviderListData,
   ProviderListResponses,
-  ProviderAuthData,
-  ProviderAuthResponses,
-  ProviderOauthAuthorizeData,
-  ProviderOauthAuthorizeResponses,
-  ProviderOauthAuthorizeErrors,
-  ProviderOauthCallbackData,
-  ProviderOauthCallbackResponses,
-  ProviderOauthCallbackErrors,
   FindTextData,
   FindTextResponses,
   FindFilesData,
@@ -195,9 +187,6 @@ import type {
   TuiControlNextResponses,
   TuiControlResponseData,
   TuiControlResponseResponses,
-  AuthSetData,
-  AuthSetResponses,
-  AuthSetErrors,
   EventSubscribeData,
   EventSubscribeResponses,
 } from "./types.gen.js"
@@ -712,44 +701,6 @@ class Command extends _HeyApiClient {
   }
 }
 
-class Oauth extends _HeyApiClient {
-  /**
-   * Authorize a provider using OAuth
-   */
-  public authorize<ThrowOnError extends boolean = false>(options: Options<ProviderOauthAuthorizeData, ThrowOnError>) {
-    return (options.client ?? this._client).post<
-      ProviderOauthAuthorizeResponses,
-      ProviderOauthAuthorizeErrors,
-      ThrowOnError
-    >({
-      url: "/provider/{id}/oauth/authorize",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-
-  /**
-   * Handle OAuth callback for a provider
-   */
-  public callback<ThrowOnError extends boolean = false>(options: Options<ProviderOauthCallbackData, ThrowOnError>) {
-    return (options.client ?? this._client).post<
-      ProviderOauthCallbackResponses,
-      ProviderOauthCallbackErrors,
-      ThrowOnError
-    >({
-      url: "/provider/{id}/oauth/callback",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
-}
-
 class Provider extends _HeyApiClient {
   /**
    * List all providers
@@ -761,16 +712,7 @@ class Provider extends _HeyApiClient {
     })
   }
 
-  /**
-   * Get provider authentication methods
-   */
-  public auth<ThrowOnError extends boolean = false>(options?: Options<ProviderAuthData, ThrowOnError>) {
-    return (options?.client ?? this._client).get<ProviderAuthResponses, unknown, ThrowOnError>({
-      url: "/provider/auth",
-      ...options,
-    })
-  }
-  oauth = new Oauth({ client: this._client })
+
 }
 
 class Find extends _HeyApiClient {
@@ -910,19 +852,7 @@ class Auth extends _HeyApiClient {
     )
   }
 
-  /**
-   * Set authentication credentials
-   */
-  public set<ThrowOnError extends boolean = false>(options: Options<AuthSetData, ThrowOnError>) {
-    return (options.client ?? this._client).put<AuthSetResponses, AuthSetErrors, ThrowOnError>({
-      url: "/auth/{id}",
-      ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...options.headers,
-      },
-    })
-  }
+
 }
 
 class Mcp extends _HeyApiClient {

@@ -1,6 +1,6 @@
 {
   "name": "opencode",
-  "displayName": "opencode",
+  "displayName": "Prawn",
   "description": "opencode for VS Code",
   "version": "1.4.4",
   "publisher": "sst-dev",
@@ -9,7 +9,6 @@
     "url": "https://github.com/anomalyco/opencode"
   },
   "license": "MIT",
-  "icon": "images/icon.png",
   "galleryBanner": {
     "color": "#000000",
     "theme": "dark"
@@ -27,18 +26,12 @@
       {
         "command": "opencode.openTerminal",
         "title": "Open opencode",
-        "icon": {
-          "light": "images/button-dark.svg",
-          "dark": "images/button-light.svg"
-        }
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "opencode.openNewTerminal",
         "title": "Open opencode in new tab",
-        "icon": {
-          "light": "images/button-dark.svg",
-          "dark": "images/button-light.svg"
-        }
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "opencode.addFilepathToTerminal",
