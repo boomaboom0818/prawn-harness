@@ -1,6 +1,7 @@
 """Build on Windows with Python 3.13 and NSIS 3."""
 from pathlib import Path
 import argparse
+import os
 import hashlib
 import json
 import re
@@ -58,7 +59,13 @@ def main():
     product = "Prawn" if release else "Prawn Preview"
     files = runtime_files(ROOT / "runtime") if release else []
     if release:
-        sys.exit("Release blocked pending reviewed OpenCode fork and model startup integration.")
+        sys.exit("Production requires real weights and a validated inference runtime.")
+    binary = ROOT / "runtime/opencode.exe"
+    if subprocess.check_output([binary, "--prawn-version"], timeout=45).strip() != b"prawn-opencode-1.4.4-1":
+        sys.exit("Build the Prawn-specific OpenCode binary first.")
+    shutil.copyfile(ROOT / "opencode/LICENSE", ROOT / "runtime/LICENSE-opencode.txt")
+    files = [Path("opencode.exe"), Path("LICENSE-opencode.txt")]
+    write_macros(files)
     compiler = shutil.which("makensis") or HERE / ".venv/nsis/makensis.exe"
     if not Path(compiler).is_file():
         sys.exit("Install NSIS 3 and add makensis.exe to PATH.")
@@ -89,6 +96,8 @@ def main():
             if (dest / "runtime" / path).stat().st_size != (ROOT / "runtime" / path).stat().st_size:
                 sys.exit(f"Installed file size mismatch: {path}")
         subprocess.run([dest / "Prawn.exe", "--self-test"], check=True, timeout=45)
+        subprocess.run([sys.executable, "-m", "fork.smoke"], cwd=ROOT, check=True,
+                       env=dict(os.environ, PRAWN_TEST_BINARY=str(dest / "runtime/opencode.exe")))
         subprocess.run(f'"{dest / "Uninstall.exe"}" /S _?={dest}', check=True, timeout=45)
         if (dest / "runtime").exists() or (dest / "Prawn.exe").exists() or (dest / f"{product}.lnk").exists():
             sys.exit("Uninstall failed")

@@ -59,40 +59,41 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
 
 
-main = Path(__file__).resolve().parents[1] / "opencode/packages/opencode/src/index.ts"
-cmd = [shutil.which("bun"), "--no-install", str(main)]
-with ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server, ThreadingHTTPServer(("127.0.0.1",0),Fixture) as mcp:
-    for service in [server,mcp]:
-        Thread(target=service.serve_forever,daemon=True).start()
-    for question in ["chat","calculate","course_lookup","shell"]:
-        requests.clear()
-        rpc.clear()
-        with tempfile.TemporaryDirectory(prefix="prawn-") as folder:
-            root = str(Path(folder).resolve())
-            with patch.dict(os.environ, PRAWN_MCP_PORT=str(mcp.server_port) if question=="course_lookup" else ""):
-                env = _profile(root, "prawn2b", server.server_port)
-            args = ["run","--standalone","--format","json","--agent","student","--model","prawn/prawn2b","--title","Study chat"]
-            if question == "chat":
-                for invalid in [["serve"],["upgrade"],["auth"],["mcp"],args[:7]+["prawn/other"]+args[8:]]:
-                    assert subprocess.run(cmd+invalid,env=env,cwd=root,timeout=10).returncode == 2
-            result = subprocess.run(cmd+args,input=question.encode(),capture_output=True,env=env,cwd=root,timeout=30)
-            assert result.returncode == 0, result.stderr.decode(errors="replace")[-1400:]
-            event = json.loads(result.stdout)
-            assert event["part"]["text"] == "Study answer"
-            tools = [t["function"]["name"] for t in requests[0]["tools"]]
-            assert tools == (["calculate","course_lookup"] if question=="course_lookup" else ["calculate"]), tools
-            assert [m["role"] for m in requests[0]["messages"]] == ["system","user"]
-            count = len(requests)
-            assert count == (1 if question=="chat" else 2), count
-            usage = event["usage"]
-            assert usage["input"] == count*12 and usage["output"] == count*4, usage
-            if question in ("calculate","course_lookup"):
-                assert usage["tools"] == 1
-                assert ("21" if question=="calculate" else "Room 7") in str(requests[-1]["messages"][-1])
-            if question == "shell":
-                assert usage["tools"] == 0 and usage["failed"] == 1, usage
-            if question != "course_lookup":
-                assert not rpc
-            print(question, usage)
-    server.shutdown()
-    mcp.shutdown()
+if __name__ == '__main__':
+    main = Path(__file__).resolve().parents[1] / "opencode/packages/opencode/src/index.ts"
+    cmd = [os.environ["PRAWN_TEST_BINARY"]] if os.environ.get("PRAWN_TEST_BINARY") else [shutil.which("bun"), "--no-install", str(main)]
+    with ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server, ThreadingHTTPServer(("127.0.0.1",0),Fixture) as mcp:
+        for service in [server,mcp]:
+            Thread(target=service.serve_forever,daemon=True).start()
+        for question in ["chat","calculate","course_lookup","shell"]:
+            requests.clear()
+            rpc.clear()
+            with tempfile.TemporaryDirectory(prefix="prawn-") as folder:
+                root = str(Path(folder).resolve())
+                with patch.dict(os.environ, PRAWN_MCP_PORT=str(mcp.server_port) if question=="course_lookup" else ""):
+                    env = _profile(root, "prawn2b", server.server_port)
+                args = ["run","--standalone","--format","json","--agent","student","--model","prawn/prawn2b","--title","Study chat"]
+                if question == "chat":
+                    for invalid in [["serve"],["upgrade"],["auth"],["mcp"],args[:7]+["prawn/other"]+args[8:]]:
+                        assert subprocess.run(cmd+invalid,env=env,cwd=root,timeout=10).returncode == 2
+                result = subprocess.run(cmd+args,input=question.encode(),capture_output=True,env=env,cwd=root,timeout=30)
+                assert result.returncode == 0, result.stderr.decode(errors="replace")[-1400:]
+                event = json.loads(result.stdout)
+                assert event["part"]["text"] == "Study answer"
+                tools = [t["function"]["name"] for t in requests[0]["tools"]]
+                assert tools == (["calculate","course_lookup"] if question=="course_lookup" else ["calculate"]), tools
+                assert [m["role"] for m in requests[0]["messages"]] == ["system","user"]
+                count = len(requests)
+                assert count == (1 if question=="chat" else 2), count
+                usage = event["usage"]
+                assert usage["input"] == count*12 and usage["output"] == count*4, usage
+                if question in ("calculate","course_lookup"):
+                    assert usage["tools"] == 1
+                    assert ("21" if question=="calculate" else "Room 7") in str(requests[-1]["messages"][-1])
+                if question == "shell":
+                    assert usage["tools"] == 0 and usage["failed"] == 1, usage
+                if question != "course_lookup":
+                    assert not rpc
+                print(question, usage)
+        server.shutdown()
+        mcp.shutdown()
