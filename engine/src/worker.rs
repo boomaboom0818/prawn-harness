@@ -133,6 +133,35 @@ fn find_prawnq(dir: &Path) -> Option<PathBuf> {
                 return Some(candidate);
             }
         }
+        // Auto-import a downloaded Q4_K_M `.gguf` file into `model-q4km.prawnq` once (~1-2s, lossless repack)!
+        let gguf = if dir.is_file() && dir.extension().and_then(|e| e.to_str()) == Some("gguf") {
+            Some(dir.to_path_buf())
+        } else if dir.is_dir() {
+            fs::read_dir(dir).ok().and_then(|entries| {
+                entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("gguf"))
+            })
+        } else {
+            None
+        };
+        if let Some(gguf_path) = gguf {
+            let out_dir = if dir.is_file() {
+                dir.parent().unwrap_or(Path::new("."))
+            } else {
+                dir
+            };
+            let target = out_dir.join("model-q4km.prawnq");
+            if !target.is_file() {
+                match prawn_engine::gguf::convert_gguf_to_prawnq(&gguf_path, &target) {
+                    Ok(_) => return Some(target),
+                    Err(e) => eprintln!("prawn-engine: GGUF import failed ({e})"),
+                }
+            } else {
+                return Some(target);
+            }
+        }
     }
     None
 }

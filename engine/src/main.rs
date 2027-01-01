@@ -37,6 +37,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return worker::run(&path, first == "--bench", &backend);
     }
+    if first == "--import-gguf" {
+        let src = PathBuf::from(args.next().ok_or("missing source .gguf path")?);
+        let dst = PathBuf::from(args.next().ok_or("missing output .prawnq path")?);
+        let start = Instant::now();
+        let bytes = prawn_engine::gguf::convert_gguf_to_prawnq(&src, &dst)?;
+        println!(
+            "{}",
+            serde_json::json!({
+                "source": src.display().to_string(),
+                "output": dst.display().to_string(),
+                "bytes": bytes,
+                "mib": (bytes as f64 / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+                "elapsed_s": (start.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+            })
+        );
+        return Ok(());
+    }
     if first == "--quantize" {
         let src = PathBuf::from(args.next().ok_or("missing source model directory")?);
         let dst = PathBuf::from(args.next().ok_or("missing output .prawnq path")?);

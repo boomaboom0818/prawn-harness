@@ -171,6 +171,8 @@ mod tests {
 }
 pub mod cpu;
 
+pub mod gguf;
+
 #[allow(unsafe_code)]
 pub mod gpu;
 
