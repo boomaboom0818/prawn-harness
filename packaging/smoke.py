@@ -10,7 +10,7 @@ from playwright.sync_api import sync_playwright
 
 with tempfile.TemporaryDirectory() as folder:
     address = Path(folder) / "url"
-    env = dict(os.environ, PRAWN_MODEL="")
+    env = dict(os.environ, PRAWN_MODEL="", PRAWN_DEMO="1")
     cmd = sys.argv[1:] or [sys.executable, "desktop.py"]
     process = subprocess.Popen([*cmd, "--headless", str(address)], env=env)
     try:

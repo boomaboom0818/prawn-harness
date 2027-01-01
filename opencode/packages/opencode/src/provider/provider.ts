@@ -149,7 +149,7 @@ export namespace Provider {
     const sdk = createOpenAICompatible({
       name: "prawn",
       baseURL: url,
-      apiKey: "local",
+      apiKey: process.env.PRAWN_INTERNAL_KEY || "local",
       fetch: Object.assign(
         (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
           fetch(input, { ...init, redirect: "error" }),

@@ -4,6 +4,11 @@ import uuid
 
 
 def available_ram():
+    import sys
+    if sys.platform == "darwin":
+        lib = c.CDLL("/usr/lib/libSystem.B.dylib")
+        lib.os_proc_available_memory.restype = c.c_uint64
+        return lib.os_proc_available_memory()
     class Memory(c.Structure):
         _fields_ = [("length", c.c_uint), ("load", c.c_uint), ("total", c.c_uint64),
                     ("available", c.c_uint64), ("rest", c.c_uint64 * 5)]

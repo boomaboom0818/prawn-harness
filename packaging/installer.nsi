@@ -9,7 +9,7 @@ Unicode true
   !define PRODUCT "Prawn Preview"
   !define APPID "PrawnPreview"
   !define OUTPUT "dist"
-  !define MUI_WELCOMEPAGE_TEXT "Try a few sample study questions offline. This preview uses scripted answers. It does not include an AI model.$\r$\n$\r$\nPrawn installs for your Windows account and adds a Start menu shortcut."
+  !define MUI_WELCOMEPAGE_TEXT "Choose an optional 5.04 GB MiniCPM5-2B download on first launch or try scripted examples offline.$\r$\n$\r$\nPrawn installs for your Windows account and adds a Start menu shortcut."
 !endif
 !include "work\runtime.nsh"
 Name "${PRODUCT}"

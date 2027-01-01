@@ -75,6 +75,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return self.error(403, "Reopen Prawn to reconnect.")
+        if self.path == "/api/demo" and hasattr(self.server.backend, "demo"):
+            self.server.backend.demo()
+            return self.send(self.server.backend.status())
         if self.path == "/api/setup" and hasattr(self.server.backend, "start"):
             self.server.backend.start()
             return self.send(self.server.backend.status())
@@ -134,13 +137,19 @@ def main():
     args = parser.parse_args()
     if args.self_test:
         os.environ.pop("PRAWN_MODEL", None)
+        os.environ.pop("PRAWN_PREVIEW_WEIGHTS", None)
         for name, _ in ASSETS.values():
             if not (WEB / name).read_bytes():
                 raise RuntimeError("Missing application files")
         if not Backend().chat([{"role": "user", "content": "Explain photosynthesis"}]):
             raise RuntimeError("Demo failed")
         return
-    with Desktop(Backend()) as server:
+    from contextlib import closing
+    from prawn.preview import Preview
+    import sys
+    setup = (getattr(sys, "frozen", False) or os.environ.get("PRAWN_SETUP")) and not any(
+        os.environ.get(k) for k in ("PRAWN_MODEL", "PRAWN_PREVIEW_WEIGHTS", "PRAWN_DEMO"))
+    with closing(Preview() if setup else Backend()) as backend, Desktop(backend) as server:
         if args.headless:
             args.headless.write_text(server.origin, encoding="utf8")
         else:

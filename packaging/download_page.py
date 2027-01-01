@@ -22,7 +22,7 @@ summary{cursor:pointer}code{overflow-wrap:anywhere}strong{color:#a03b24}
 </style><main>ART
 <h1>Meet Prawn Preview.</h1>
 <p>Try a study session offline. Solve a linear equation step by step, explore a circuit or practice writing an email.</p>
-<p><strong>This early demo uses built-in examples.</strong> It doesn't include an AI model. Chats disappear when you reload or close the window.</p>
+<p><strong>Choose a 5.04 GB MiniCPM5-2B download from Hugging Face or try the scripted demo.</strong> Local AI needs 3 GiB of available RAM. Chats disappear when you reload or close the window.</p>
 <a href="PrawnSetup.exe" download>Download for Windows &nbsp; ↓</a>
 <small>Windows x64 · SIZE MB · No account or developer tools required</small>
 <p>Open PrawnSetup.exe, choose Install, then Finish. Try asking <b>Solve 3x + 7 = 22</b>.</p>

@@ -17,6 +17,31 @@ For 42 layers, two KV heads and dimension 128, each cached token uses
 overhead. The CLI caps prompt plus output at 4096. This full-attention
 cache is separate from the H5 sliding-window implementation.
 
+## Pre-quantized Q4KM workflow (`.prawnq`)
+
+Convert a BF16 SafeTensors checkpoint into a compact, imatrix-calibrated `Q4KM`
+binary (~1.68 GB for MiniCPM5-2B, ~630 ms cold load):
+
+```text
+prawn-engine --quantize <model_dir> <out.prawnq> --profile q4km
+```
+
+Run the interactive JSON worker (auto-loads `model.prawnq` or `model-q4km.prawnq`
+if present in `<model_dir>`, otherwise streams BF16 SafeTensors into Q4KM):
+
+```text
+prawn-engine --worker <model_dir_or_prawnq>
+```
+
+Evaluate full-vocabulary KL divergence, perplexity, and student Q&A against BF16:
+
+```text
+python quality_bench.py target/release/prawn-engine.exe ../runtime/minicpm q4km
+```
+
+See [benchmarks/q4km-report.md](../benchmarks/q4km-report.md) for measured
+AVX-512, AVX2, `llama.cpp` comparison, and BF16-vs-Q4KM quality numbers.
+
 ## Local validation
 
 Run `cargo build --release` and `python bench.py target/release/prawn-engine.exe`

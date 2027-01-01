@@ -50,10 +50,10 @@ def _profile(root, model, port):
     return env
 
 
-def _local(messages, model):
+def _local(messages, model, native=None):
     base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
     exe = base / "runtime" / ("opencode.exe" if os.name == "nt" else "opencode")
-    port = os.environ.get("PRAWN_MODEL_PORT", "")
+    port = str(native.server_port) if native else os.environ.get("PRAWN_MODEL_PORT", "")
     if (model != "prawn2b"
             or not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535):
         raise RuntimeError("Check your local model name and port in setup.")
@@ -64,8 +64,11 @@ def _local(messages, model):
     prompt = messages[0]["content"] if len(messages)==1 else "Answer the last user question in this transcript:\n" + json.dumps(messages)
     try:
         with tempfile.TemporaryDirectory(prefix="prawn-") as root:
+            env = _profile(root, model, int(port))
+            if native:
+                env["PRAWN_INTERNAL_KEY"] = native.key
             result = subprocess.run(command, input=prompt.encode(), capture_output=True,
-                                    env=_profile(root, model, int(port)), cwd=root, timeout=120,
+                                    env=env, cwd=root, timeout=300 if native else 120,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode == 0:
             usage = None
@@ -89,11 +92,27 @@ def _local(messages, model):
 
 
 class Backend:
-    def __init__(self):
+    def __init__(self, directory=None):
         self.usage = None
         self.model = os.environ.get("PRAWN_MODEL", "").strip()
 
+        self.native = None
+        directory = directory or os.environ.get("PRAWN_PREVIEW_WEIGHTS")
+        if directory and not self.model:
+            from .native import Native
+            base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
+            binary = base / "runtime" / ("prawn-engine.exe" if os.name == "nt" else "prawn-engine")
+            self.native = Native(binary, Path(directory).resolve(strict=True))
+            self.model = "prawn2b"
+
+    def close(self):
+        if self.native:
+            self.native.close()
+            self.native = None
+
     def status(self):
+        if self.native:
+            return {"mode": "local", "model": "MiniCPM5-2B preview"}
         return {"mode": "local" if self.model else "demo", "model": self.model or "Study demo"}
 
     def chat(self, messages):
@@ -107,7 +126,7 @@ class Backend:
         if messages[-1]["role"] != "user":
             raise ValueError("End with a question.")
         if self.model:
-            answer, self.usage = _local(messages, self.model)
+            answer, self.usage = _local(messages, self.model, self.native) if self.native else _local(messages, self.model)
             return answer
         return _demo(messages)
 

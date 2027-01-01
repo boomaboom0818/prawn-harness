@@ -64,7 +64,9 @@ def main():
     if subprocess.check_output([binary, "--prawn-version"], timeout=45).strip() != b"prawn-opencode-1.4.4-1":
         sys.exit("Build the Prawn-specific OpenCode binary first.")
     shutil.copyfile(ROOT / "opencode/LICENSE", ROOT / "runtime/LICENSE-opencode.txt")
-    files = [Path("opencode.exe"), Path("LICENSE-opencode.txt")]
+    subprocess.run(["cargo", "build", "--locked", "--release", "-j", "3"], cwd=ROOT / "engine", check=True)
+    shutil.copyfile(ROOT / "engine/target/release/prawn-engine.exe", ROOT / "runtime/prawn-engine.exe")
+    files = [Path("opencode.exe"), Path("LICENSE-opencode.txt"), Path("prawn-engine.exe")]
     write_macros(files)
     compiler = shutil.which("makensis") or HERE / ".venv/nsis/makensis.exe"
     if not Path(compiler).is_file():

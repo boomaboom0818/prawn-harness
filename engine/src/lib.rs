@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 //! Single-sequence H5 key/value cache. Each row stores K then V as BF16 bits.
 
 pub const WINDOW: usize = 4096;
@@ -170,3 +170,9 @@ mod tests {
     }
 }
 pub mod cpu;
+
+#[allow(unsafe_code)]
+pub mod pool;
+
+#[allow(unsafe_code)]
+pub mod quant;

@@ -49,14 +49,15 @@
   <section id="setup" aria-labelledby="setup-heading" hidden>
     <svg aria-hidden="true" class="hero"><use href="#mascot"/></svg>
     <h1 id="setup-heading">Welcome to Prawn</h1>
-    <p>Get the study assistant running on your computer. After setup, you can chat offline.</p>
+    <p>Download OpenBMB's MiniCPM5-2B from Hugging Face to chat offline, or try scripted examples without downloading a model.</p>
     <div class="setup-card">
-      <small>Recommended for this device</small>
+      <small>Optional preview model &middot; CPU only</small>
       <div class="model-row"><strong id="model"></strong><span id="size"></span></div>
       <progress aria-label="Setup progress" hidden></progress>
       <p id="setup-state" role="status"></p>
       <p id="setup-error" role="alert" hidden></p>
       <button id="download">Download and set up</button>
+      <button id="demo">Try the demo instead</button>
     </div>
   </section>
   <div class="stage">

@@ -27,6 +27,10 @@ def main():
     app = out / "Prawn Preview.app"
     runtime = app / "Contents/MacOS/runtime"
     runtime.mkdir(exist_ok=True)
+    run("cargo", "build", "--locked", "--release", "-j", "3", cwd=root / "engine")
+    engine = runtime / "prawn-engine"
+    shutil.copy2(root / "engine/target/release/prawn-engine", engine)
+    run("codesign", "--force", "--sign", "-", engine)
     binary = runtime / "opencode"
     shutil.copy2(root / "runtime/mac-arm64/opencode", binary)
     binary.chmod(0o755)

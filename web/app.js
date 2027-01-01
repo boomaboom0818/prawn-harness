@@ -35,8 +35,8 @@ function render() {
   }), {input:0,output:0,tools:0,failed:0,complete:true});
   $("#usage").hidden = !stats.length;
   $("#usage").textContent = (totals.complete
-    ? totals.input.toLocaleString() + " input tokens ? " + totals.output.toLocaleString() + " output tokens"
-    : "Token count unavailable") + " ? " + totals.tools + " tool calls" + (totals.failed ? " ? " + totals.failed + " failed or denied" : "");
+    ? totals.input.toLocaleString() + " input tokens / " + totals.output.toLocaleString() + " output tokens"
+    : "Token count unavailable") + " / " + totals.tools + " tool calls" + (totals.failed ? " / " + totals.failed + " failed or denied" : "");
   $("#title").textContent = messages[0]?.content || "New chat";
   $("#remove").hidden = thread.hidden = !messages.length;
   $("#intro").hidden = !thread.hidden;
@@ -145,6 +145,11 @@ function showSetup({model,bytes,downloaded,state,error}) {
     bar.max = bytes;
     bar.value = downloaded;
   } else bar.removeAttribute("value");
+  $("#demo").hidden = busy;
+  $("#demo").onclick = async () => {
+    await fetch("/api/demo", {method:"POST",headers});
+    await statusCheck();
+  };
   button.hidden = busy;
   button.disabled = false;
   button.textContent = state === "blocked" ? "Check again" :
@@ -152,7 +157,7 @@ function showSetup({model,bytes,downloaded,state,error}) {
   button.onclick = state === "blocked" ? statusCheck : download;
   $("#setup-state").textContent = {
     downloading: "Downloading " + size(downloaded) + " of " + size(bytes),
-    starting: "Starting your study assistant?",
+    starting: "Verifying your model...",
     ready: downloaded > 0 ? "Continue from your previous setup." : "Connect to Wi-Fi before downloading.",
     blocked: "Setup needs your attention.",
     error: "Setup paused."
