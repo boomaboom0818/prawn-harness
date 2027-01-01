@@ -56,13 +56,29 @@ class Handler(BaseHTTPRequestHandler):
 
 class Native(HTTPServer):
     def __init__(self, binary, directory):
+        from .hardware import analyze_hardware
         super().__init__(("127.0.0.1", 0), Handler)
         self.key = secrets.token_hex(32)
+        self.hardware = analyze_hardware()
+        rec = self.hardware["recommended"]
+        backend = os.environ.get("PRAWN_BACKEND", rec["backend"])
+        if backend == "npu":
+            backend = "auto"
+        env = dict(os.environ)
+        env.setdefault("PRAWN_THREADS", str(rec["threads"]))
+        env.setdefault("PRAWN_GPU_CHUNK", str(rec["gpu_chunk_tokens"]))
+        env.setdefault("PRAWN_BUDGET", self.hardware["cpu"]["budget_mode"])
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if os.name == "nt" and rec.get("process_priority") == "below_normal":
+            flags |= getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        extra = {}
+        if os.name != "nt" and rec.get("process_priority") == "below_normal":
+            extra["preexec_fn"] = lambda: os.nice(4)
         try:
             self.child = subprocess.Popen(
-                [binary, "--worker", directory], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                env=dict(os.environ))
+                [str(binary), "--worker", str(directory), "--backend", backend],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, creationflags=flags, env=env, **extra)
         except OSError:
             self.server_close()
             raise

@@ -112,7 +112,8 @@ class Backend:
 
     def status(self):
         if self.native:
-            return {"mode": "local", "model": "MiniCPM5-2B preview"}
+            rec = self.native.hardware["recommended"]
+            return {"mode": "local", "model": "MiniCPM5-2B preview", "accelerator": rec["label"], "backend": rec["backend"]}
         return {"mode": "local" if self.model else "demo", "model": self.model or "Study demo"}
 
     def chat(self, messages):

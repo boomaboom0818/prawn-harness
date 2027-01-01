@@ -172,6 +172,11 @@ mod tests {
 pub mod cpu;
 
 #[allow(unsafe_code)]
+pub mod gpu;
+
+pub mod npu;
+
+#[allow(unsafe_code)]
 pub mod pool;
 
 #[allow(unsafe_code)]

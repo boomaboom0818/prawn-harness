@@ -70,6 +70,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/status":
             self.server.active = time.monotonic()
             return self.send(self.server.backend.status())
+        if self.path == "/api/hardware":
+            from prawn.hardware import analyze_hardware
+            self.server.active = time.monotonic()
+            return self.send(analyze_hardware())
         self.error(404, "Unknown route.")
 
     def do_POST(self):

@@ -40,6 +40,31 @@ Full 130,560-vocabulary logit comparison over 211 held-out engineering, physics,
 
 Adding built-in imatrix calibration reduced mean KL divergence by **47%**, p95 KL by **49%**, and worst-case KL by **3.7×** at identical `.prawnq` size and inference speed.
 
+## GPU Acceleration Results (AMD Radeon RX 7600 8 GB, MiniCPM5-2B Q4KM)
+
+Single-submit Vulkan & DX12 compute engine (`engine/src/gpu.rs` + `engine/src/shaders.wgsl`, also compiles natively to Apple Silicon Metal via `wgpu`), with 256-position tiled FlashAttention, 4×4 tiled GEMM prefill, 4-byte GPU argmax readback, and bounded prefill chunking (`16–32` tokens/submit) so display frames stay smooth while multitasking.
+
+| Backend | Load (ms) | Prefill 128 (ms / tok/s) | Prefill 512 (ms / tok/s) | Decode @p128 | Decode @p512 | Real Q&A Decode | Host RAM RSS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Vulkan (`AMD Radeon RX 7600`)** | **1,640–2,453** | **208 / 616** | **862 / 594** | **107.5 tok/s** | **74.4 tok/s** | **111–124.4 tok/s** | **636 MiB** |
+| **DX12 fallback (`AMD Radeon RX 7600`)** | 8,397 | 263 / 486 | 1,092 / 469 | **102.5 tok/s** | **70.3 tok/s** | — | **228–419 MiB** |
+
+- **GPU Quality vs BF16 (211 tokens, full 130,560 vocab):** mean KL **`0.0316`** (even lower than CPU Q4KM's `0.0330` because GPU uses exact FP32 activations), p95 KL **`0.1359`**, max KL **`0.2343`**, logit cosine **`0.9893`**, top-1 agreement **`92.42%`**.
+- **VRAM footprint:** ~1.65 GiB weights + 168 MiB FP16 KV cache (4096 ctx) + < 10 MiB scratch ≈ **~1.9 GiB VRAM**, fitting cleanly inside 4 GB mobile GPUs (RTX 3050 Laptop class) while leaving headroom for desktop apps.
+
+## Multi-Platform Auto-Setup & Resource Budgeting (`prawn/hardware.py`)
+
+First-launch hardware analysis automatically selects the best backend while keeping foreground apps responsive (`BELOW_NORMAL_PRIORITY_CLASS`, reserved CPU cores, VRAM headroom, and bounded GPU chunking):
+
+| Device Class | Backend | Chunk / Headroom Policy | Verification Status |
+|---|---|---|---|
+| Desktop GPUs (RX 7600, RTX 3060/4060+, Arc) | Vulkan (DX12 fallback) | 32-tok GPU chunks, 1 GiB VRAM headroom | **Live verified on RX 7600 (107–124 tok/s)** |
+| Mobile GPUs (RTX 3050 4 GB, 4050, RX 6500M) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 512 MiB VRAM headroom | Unit-tested selection; device benchmark pending |
+| Capable iGPUs (Radeon 780M/890M, Intel Arc iGPU) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 2 GiB RAM headroom | Unit-tested selection; device benchmark pending |
+| Apple Silicon MacBooks (M1–M6, 8 GB+) | Metal (via `wgpu`) | Unified single-pool budget, 2 GiB OS headroom | Unified memory tested; M-series Metal Q4KM run pending |
+| Mobile NPUs (AMD XDNA, Intel AI Boost, Hexagon) | NPU probe → GPU/CPU fallback | Detects PCI/PnP NPU + DirectML, ready for NPU device test | Detection & fallback tested; native NPU graph test pending |
+| CPU-only / 6–8 GB laptops | Q4KM CPU (AVX-512/AVX2/NEON) | Reserves ≥50% logical cores, below-normal priority | **Live verified (31.8–35.4 tok/s desktop/AVX2 sim)** |
+
 ## Correctness Checks
 
 - `cargo test --offline` (AVX-512 VNNI & `PRAWN_FORCE_AVX2=1`): **8/8 passed** (scalar parity, batched GEMM == single-token GEMV, `.prawnq` roundtrip, KV prefix reuse, H5 cache).

@@ -8,7 +8,7 @@ import threading
 from urllib.request import Request, urlopen
 
 from .backend import Backend
-from .hardware import available_ram
+from .hardware import analyze_hardware, available_ram
 
 REV = "d51d4c66ed6602a87bb6db31e61f0517e04cac22"
 BASE = f"https://huggingface.co/openbmb/MiniCPM5-2B/resolve/{REV}/"
@@ -75,8 +75,11 @@ class Preview:
         self.lock = threading.RLock()
         self.backend = None
         self.closed = False
+        self.hardware = analyze_hardware()
         self.info = dict(mode="setup", model="MiniCPM5-2B", bytes=TOTAL, downloaded=0,
-                         state="blocked", error="")
+                         state="blocked", error="",
+                         accelerator=self.hardware["recommended"]["label"],
+                         backend=self.hardware["recommended"]["backend"])
         self.refresh()
 
     def refresh(self):

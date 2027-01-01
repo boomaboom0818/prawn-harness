@@ -60,13 +60,36 @@ impl ThreadPool {
         let logical = thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
-        // Prefer physical-core count heuristic, capped at 8 for memory-bandwidth decode.
-        if logical >= 16 {
-            (logical / 2).min(8)
-        } else if logical >= 8 {
-            logical / 2
-        } else {
-            logical.max(1)
+        let budget = std::env::var("PRAWN_BUDGET").unwrap_or_else(|_| "balanced".into());
+        match budget.to_ascii_lowercase().as_str() {
+            "quiet" => {
+                if logical <= 4 {
+                    (logical / 2).max(1)
+                } else {
+                    (logical / 4).clamp(2, 4)
+                }
+            }
+            "max" => {
+                if logical >= 8 {
+                    (logical / 2).min(16)
+                } else {
+                    logical.max(1)
+                }
+            }
+            _ => {
+                // Balanced default: reserve >=50% of logical capacity so foreground apps stay smooth.
+                if logical <= 2 {
+                    1
+                } else if logical <= 4 {
+                    (logical - 1).max(2)
+                } else if logical <= 8 {
+                    (logical / 2).max(2)
+                } else if logical <= 16 {
+                    (logical / 2).min(6)
+                } else {
+                    (logical / 2).min(8)
+                }
+            }
         }
     }
 
@@ -127,7 +150,7 @@ fn worker_loop(shared: Arc<Shared>, tid: usize) {
             if shared.stop.load(Ordering::Acquire) {
                 return;
             }
-            if spins < 200_000 {
+            if spins < 40_000 {
                 std::hint::spin_loop();
                 spins += 1;
             } else {

@@ -1,15 +1,149 @@
 use prawn_engine::cpu::Decoder;
+use prawn_engine::gpu::GpuDecoder;
 use prawn_engine::quant::QuantProfile;
 use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, BufRead, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
 use tokenizers::Tokenizer;
 
-fn reply(model: &mut Decoder, tok: &Tokenizer, request: Value) -> Result<Value, String> {
+enum Engine<'a> {
+    Cpu(Decoder<'a>),
+    Gpu(GpuDecoder),
+}
+
+impl Engine<'_> {
+    fn reset(&mut self) {
+        match self {
+            Self::Cpu(d) => d.reset(),
+            Self::Gpu(g) => g.reset(),
+        }
+    }
+
+    fn vocab_size(&self) -> usize {
+        match self {
+            Self::Cpu(d) => d.vocab_size(),
+            Self::Gpu(g) => g.vocab_size(),
+        }
+    }
+
+    fn prefill_next(&mut self, ids: &[usize]) -> Result<usize, String> {
+        match self {
+            Self::Cpu(d) => argmax_checked(&d.prefill(ids)?),
+            Self::Gpu(g) => g.prefill_argmax(ids),
+        }
+    }
+
+    fn step_next(&mut self, id: usize) -> Result<usize, String> {
+        match self {
+            Self::Cpu(d) => argmax_checked(&d.step(id)?),
+            Self::Gpu(g) => g.step_argmax(id),
+        }
+    }
+
+    fn step_logits(&mut self, id: usize) -> Result<Vec<f32>, String> {
+        match self {
+            Self::Cpu(d) => d.step(id),
+            Self::Gpu(g) => g.step_logits(id),
+        }
+    }
+
+    fn backend_label(&self) -> String {
+        match self {
+            Self::Cpu(d) => format!("cpu({}t)", d.num_threads()),
+            Self::Gpu(g) => format!("gpu:{}:{}", g.info().backend.to_ascii_lowercase(), g.info().name),
+        }
+    }
+}
+
+fn argmax_checked(logits: &[f32]) -> Result<usize, String> {
+    if !logits.iter().all(|v| v.is_finite()) {
+        return Err("nonfinite logits".into());
+    }
+    (0..logits.len())
+        .rev()
+        .max_by(|&a, &b| logits[a].total_cmp(&logits[b]))
+        .ok_or_else(|| "no logits".into())
+}
+
+fn find_prawnq(dir: &Path) -> Option<PathBuf> {
+    if let Ok(qfile) = std::env::var("PRAWN_QUANT_FILE") {
+        let p = PathBuf::from(qfile);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if dir.is_file() && dir.extension().and_then(|e| e.to_str()) == Some("prawnq") {
+        return Some(dir.to_path_buf());
+    }
+    if std::env::var_os("PRAWN_QUANT").is_none() {
+        for name in ["model.prawnq", "model-q4km.prawnq"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn load_engine<'a>(
+    dir: &Path,
+    backend_pref: &str,
+    bf16_buf: &'a mut Vec<u8>,
+) -> Result<(Engine<'a>, f64, String), Box<dyn std::error::Error>> {
+    let t0 = Instant::now();
+    if std::env::var_os("PRAWN_BF16").is_some() {
+        let config = fs::read_to_string(dir.join("config.json"))?;
+        *bf16_buf = fs::read(dir.join("model.safetensors"))?;
+        let model = Decoder::load(&config, bf16_buf, 4096)?;
+        return Ok((Engine::Cpu(model), t0.elapsed().as_secs_f64() * 1000.0, "bf16".into()));
+    }
+
+    let pref = backend_pref.to_ascii_lowercase();
+    let prawnq = find_prawnq(dir);
+
+    // Attempt native GPU backend (Vulkan / Metal / DX12) when requested or in `auto` mode.
+    if let Some(ref pq) = prawnq
+        && matches!(pref.as_str(), "auto" | "gpu" | "vulkan" | "metal" | "dx12")
+    {
+        match GpuDecoder::load_prawnq(pq, 4096, &pref) {
+            Ok(gpu) => {
+                let mode = format!("prawnq-{}", gpu.info().backend.to_ascii_lowercase());
+                return Ok((Engine::Gpu(gpu), t0.elapsed().as_secs_f64() * 1000.0, mode));
+            }
+            Err(err) => {
+                if matches!(pref.as_str(), "gpu" | "vulkan" | "metal" | "dx12") {
+                    return Err(format!("GPU backend requested ({pref}) but unavailable: {err}").into());
+                }
+                // In `auto` mode, gracefully fall back to Q4KM CPU engine!
+                eprintln!("prawn-engine: GPU unavailable ({err}), falling back to CPU");
+            }
+        }
+    }
+
+    if let Some(pq) = prawnq {
+        let model = Decoder::load_prawnq(&pq, 4096)?;
+        return Ok((Engine::Cpu(model), t0.elapsed().as_secs_f64() * 1000.0, "prawnq".into()));
+    }
+
+    let config = fs::read_to_string(dir.join("config.json"))?;
+    let profile = std::env::var("PRAWN_QUANT")
+        .ok()
+        .and_then(|s| QuantProfile::parse(&s).ok())
+        .unwrap_or(QuantProfile::Q4KM);
+    let model = Decoder::packed_with_profile(&config, &dir.join("model.safetensors"), 4096, profile)?;
+    Ok((
+        Engine::Cpu(model),
+        t0.elapsed().as_secs_f64() * 1000.0,
+        profile.name().into(),
+    ))
+}
+
+fn reply(engine: &mut Engine, tok: &Tokenizer, request: Value) -> Result<Value, String> {
     let start = Instant::now();
     let prompt = request["prompt"].as_str().ok_or("missing prompt")?;
     let max = request["max_tokens"].as_u64().unwrap_or(128).clamp(1, 512) as usize;
@@ -22,27 +156,20 @@ fn reply(model: &mut Decoder, tok: &Tokenizer, request: Value) -> Result<Value, 
         return Err("context limit exceeded".into());
     }
     if request["reset"].as_bool().unwrap_or(false) {
-        model.reset();
+        engine.reset();
     }
-    let mut logits = model.prefill(&ids)?;
+    let mut id = engine.prefill_next(&ids)?;
     let prefill = start.elapsed();
     let mut output = vec![];
     let mut reason = "length";
     for i in 0..max {
-        if !logits.iter().all(|v| v.is_finite()) {
-            return Err("nonfinite logits".into());
-        }
-        let id = (0..logits.len())
-            .rev()
-            .max_by(|&a, &b| logits[a].total_cmp(&logits[b]))
-            .ok_or("no logits")?;
         if matches!(id, 1 | 130073) {
             reason = "stop";
             break;
         }
         output.push(id as u32);
         if i + 1 < max {
-            logits = model.step(id)?;
+            id = engine.step_next(id)?;
         }
     }
     let text = tok.decode(&output, true).map_err(|_| "invalid output")?;
@@ -53,48 +180,11 @@ fn reply(model: &mut Decoder, tok: &Tokenizer, request: Value) -> Result<Value, 
         "finish_reason": reason,
         "prefill_ms": prefill.as_millis(),
         "decode_ms": (start.elapsed() - prefill).as_millis(),
+        "backend": engine.backend_label(),
     }))
 }
 
-fn load_model<'a>(
-    dir: &Path,
-    bf16_buf: &'a mut Vec<u8>,
-) -> Result<(Decoder<'a>, f64, &'static str), Box<dyn std::error::Error>> {
-    let t0 = Instant::now();
-    if std::env::var_os("PRAWN_BF16").is_some() {
-        let config = fs::read_to_string(dir.join("config.json"))?;
-        *bf16_buf = fs::read(dir.join("model.safetensors"))?;
-        let model = Decoder::load(&config, bf16_buf, 4096)?;
-        return Ok((model, t0.elapsed().as_secs_f64() * 1000.0, "bf16"));
-    }
-    if let Ok(qfile) = std::env::var("PRAWN_QUANT_FILE") {
-        let p = Path::new(&qfile);
-        let model = Decoder::load_prawnq(p, 4096)?;
-        return Ok((model, t0.elapsed().as_secs_f64() * 1000.0, "prawnq"));
-    }
-    if dir.is_file() && dir.extension().and_then(|e| e.to_str()) == Some("prawnq") {
-        let model = Decoder::load_prawnq(dir, 4096)?;
-        return Ok((model, t0.elapsed().as_secs_f64() * 1000.0, "prawnq"));
-    }
-    if std::env::var_os("PRAWN_QUANT").is_none() {
-        for name in ["model.prawnq", "model-q4km.prawnq"] {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                let model = Decoder::load_prawnq(&candidate, 4096)?;
-                return Ok((model, t0.elapsed().as_secs_f64() * 1000.0, "prawnq"));
-            }
-        }
-    }
-    let config = fs::read_to_string(dir.join("config.json"))?;
-    let profile = std::env::var("PRAWN_QUANT")
-        .ok()
-        .and_then(|s| QuantProfile::parse(&s).ok())
-        .unwrap_or(QuantProfile::Q4KM);
-    let model = Decoder::packed_with_profile(&config, &dir.join("model.safetensors"), 4096, profile)?;
-    Ok((model, t0.elapsed().as_secs_f64() * 1000.0, profile.name()))
-}
-
-pub fn run(dir: &Path, bench: bool) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(dir: &Path, bench: bool, backend: &str) -> Result<(), Box<dyn std::error::Error>> {
     let tok_dir = if dir.is_file() {
         dir.parent().unwrap_or(Path::new("."))
     } else {
@@ -103,11 +193,11 @@ pub fn run(dir: &Path, bench: bool) -> Result<(), Box<dyn std::error::Error>> {
     let tokenizer =
         Tokenizer::from_file(tok_dir.join("tokenizer.json")).map_err(|e| e.to_string())?;
     let mut bf16_buf = Vec::new();
-    let (mut model, load_ms, mode) = load_model(dir, &mut bf16_buf)?;
+    let (mut engine, load_ms, mode) = load_engine(dir, backend, &mut bf16_buf)?;
     if std::env::var_os("PRAWN_LOG_LOAD").is_some() {
         eprintln!(
             "{}",
-            json!({"mode": mode, "load_ms": load_ms, "threads": model.num_threads()})
+            json!({"mode": mode, "load_ms": load_ms, "backend": engine.backend_label()})
         );
     }
     for line in io::stdin().lock().lines() {
@@ -117,13 +207,13 @@ pub fn run(dir: &Path, bench: bool) -> Result<(), Box<dyn std::error::Error>> {
             if !(1..=2048).contains(&n) {
                 return Err("invalid prefix".into());
             }
-            model.reset();
+            engine.reset();
             let start = Instant::now();
             let ids: Vec<_> = (0..n).map(|i| 100 + i % 300).collect();
-            std::hint::black_box(model.prefill(&ids)?);
+            std::hint::black_box(engine.prefill_next(&ids)?);
             let ready = Instant::now();
             for i in 0..64 {
-                std::hint::black_box(model.step(500 + i)?);
+                std::hint::black_box(engine.step_next(500 + i)?);
             }
             let decode_s = ready.elapsed().as_secs_f64();
             let prefill_ms = (ready - start).as_secs_f64() * 1000.0;
@@ -135,7 +225,7 @@ pub fn run(dir: &Path, bench: bool) -> Result<(), Box<dyn std::error::Error>> {
                     "tps": 64.0 / decode_s,
                     "load_ms": load_ms.round() as u64,
                     "mode": mode,
-                    "threads": model.num_threads(),
+                    "backend": engine.backend_label(),
                 })
             );
             io::stdout().flush()?;
@@ -143,7 +233,7 @@ pub fn run(dir: &Path, bench: bool) -> Result<(), Box<dyn std::error::Error>> {
         }
         let result = serde_json::from_str(&line)
             .map_err(|e| e.to_string())
-            .and_then(|req| reply(&mut model, &tokenizer, req));
+            .and_then(|req| reply(&mut engine, &tokenizer, req));
         println!("{}", result.unwrap_or_else(|e| json!({"error": e})));
         io::stdout().flush()?;
     }
@@ -152,7 +242,7 @@ pub fn run(dir: &Path, bench: bool) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Evaluate exact teacher-forced log-probabilities & optionally dump raw f32 logits
 /// for full-vocabulary KL divergence and perplexity comparisons against BF16.
-pub fn eval_logits(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn eval_logits(dir: &Path, backend: &str) -> Result<(), Box<dyn std::error::Error>> {
     let tok_dir = if dir.is_file() {
         dir.parent().unwrap_or(Path::new("."))
     } else {
@@ -161,8 +251,8 @@ pub fn eval_logits(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let tokenizer =
         Tokenizer::from_file(tok_dir.join("tokenizer.json")).map_err(|e| e.to_string())?;
     let mut bf16_buf = Vec::new();
-    let (mut model, load_ms, mode) = load_model(dir, &mut bf16_buf)?;
-    let vocab = model.vocab_size();
+    let (mut engine, load_ms, mode) = load_engine(dir, backend, &mut bf16_buf)?;
+    let vocab = engine.vocab_size();
 
     for line in io::stdin().lock().lines() {
         let req: Value = serde_json::from_str(&line?)?;
@@ -188,11 +278,11 @@ pub fn eval_logits(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             Some(p) => Some(io::BufWriter::new(fs::File::create(p)?)),
             None => None,
         };
-        model.reset();
+        engine.reset();
         let mut total_nll = 0.0f64;
         let mut top1_ids = Vec::with_capacity(ids.len() - 1);
         for pos in 0..ids.len() - 1 {
-            let logits = model.step(ids[pos])?;
+            let logits = engine.step_logits(ids[pos])?;
             let target = ids[pos + 1];
             let max_l = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
             let mut sum_exp = 0.0f64;
@@ -224,6 +314,7 @@ pub fn eval_logits(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             "{}",
             json!({
                 "mode": mode,
+                "backend": engine.backend_label(),
                 "load_ms": load_ms.round() as u64,
                 "tokens": count,
                 "vocab": vocab,

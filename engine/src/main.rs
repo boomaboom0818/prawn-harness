@@ -8,16 +8,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let first = args
         .next()
-        .ok_or("expected model directory, --worker, --bench, --quantize or --eval-logits")?;
+        .ok_or("expected model directory, --worker, --bench, --quantize, --eval-logits or --hardware-info")?;
 
-    if first == "--worker" || first == "--bench" {
-        return worker::run(
-            &PathBuf::from(args.next().ok_or("missing model path")?),
-            first == "--bench",
+    if first == "--hardware-info" {
+        println!(
+            "{}",
+            serde_json::json!({
+                "cpu_default_threads": prawn_engine::pool::ThreadPool::default_threads(),
+                "gpus": prawn_engine::gpu::enumerate_adapters_json(),
+                "npu": prawn_engine::npu::npu_info_json(),
+            })
         );
+        return Ok(());
     }
-    if first == "--eval-logits" {
-        return worker::eval_logits(&PathBuf::from(args.next().ok_or("missing model path")?));
+
+    if first == "--worker" || first == "--bench" || first == "--eval-logits" {
+        let path = PathBuf::from(args.next().ok_or("missing model path")?);
+        let mut backend = env::var("PRAWN_BACKEND").unwrap_or_else(|_| "auto".into());
+        while let Some(flag) = args.next() {
+            if flag == "--backend" {
+                backend = args.next().ok_or("missing backend value")?;
+            } else {
+                return Err(format!("unknown flag {flag}").into());
+            }
+        }
+        if first == "--eval-logits" {
+            return worker::eval_logits(&path, &backend);
+        }
+        return worker::run(&path, first == "--bench", &backend);
     }
     if first == "--quantize" {
         let src = PathBuf::from(args.next().ok_or("missing source model directory")?);

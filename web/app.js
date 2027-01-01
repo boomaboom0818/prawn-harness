@@ -132,10 +132,11 @@ let timer, checking = false;
 function size(bytes) {
   return bytes >= 1e9 ? (bytes / 1e9).toFixed(2) + " GB" : Math.ceil(bytes / 1e6) + " MB";
 }
-function showSetup({model,bytes,downloaded,state,error}) {
+function showSetup({model,bytes,downloaded,state,error,accelerator}) {
   ready = false;
   controls();
   $("#status").textContent = "Setup";
+  if ($("#setup-hw")) $("#setup-hw").textContent = "Optional preview model · " + (accelerator || "CPU (Balanced)");
   $("#model").textContent = model;
   $("#size").textContent = size(bytes);
   const bar = $("progress"), button = $("#download");
@@ -193,7 +194,7 @@ async function statusCheck() {
   try {
     const response = await fetch("/api/status",{headers,cache:"no-store",signal:AbortSignal.timeout(10000)});
     const data = await response.json();
-    const {mode,model} = data;
+    const {mode,model,accelerator} = data;
     if(!response.ok || !["demo","local","setup"].includes(mode)) throw Error();
     $("#reconnect").hidden = true;
     badge.className = mode;
@@ -207,7 +208,7 @@ async function statusCheck() {
       return;
     }
     $("#title").textContent = active.messages[0]?.content || "New chat";
-    badge.textContent = mode==="demo" ? "Demo mode" : "Local · "+model;
+    badge.textContent = mode==="demo" ? "Demo mode" : ("Local · " + model + (accelerator ? " · " + accelerator : ""));
     $("#notice").textContent = mode==="demo" ? "Demo only · Replies are scripted. No AI model is running." : "Check important answers against your course materials.";
     $("#subtitle").textContent = mode==="demo" ? "Try an example below to explore this demo." : "Ask a question or start with an example.";
     if (!ready) {
