@@ -177,6 +177,9 @@ pub mod gpu;
 pub mod npu;
 
 #[allow(unsafe_code)]
+pub mod npu_ov;
+
+#[allow(unsafe_code)]
 pub mod pool;
 
 #[allow(unsafe_code)]

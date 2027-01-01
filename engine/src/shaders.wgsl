@@ -679,6 +679,7 @@ fn rope_and_cache(
 var<workgroup> attn_q: array<f32, 128>;
 var<workgroup> attn_scores: array<f32, 256>;
 var<workgroup> attn_red: array<f32, 256>;
+var<workgroup> attn_v_sh: array<vec2<f32>, 256>;
 
 @compute @workgroup_size(256, 1, 1)
 fn gqa_attention(
@@ -765,13 +766,17 @@ fn gqa_attention(
         l_cur = l_cur * alpha + attn_red[0];
         m_cur = m_new;
 
-        // Accumulate V in parallel across dim/2 pairs (tid < half -> 64 threads, zero barriers!)
-        if (tid < half) {
+        // Accumulate V in parallel across ALL 256 threads (4 groups x 64 dim-pairs -> 4x parallelism!)
+        let v_grp = tid >> 6u;     // 0..3
+        let v_pair = tid & 63u;    // 0..63
+        if (v_pair < half) {
             var v_acc = o_pair * alpha;
-            for (var k = 0u; k < tile_len; k++) {
+            var k = v_grp;
+            while (k < tile_len) {
                 let wt = attn_scores[k];
-                let v_idx = v_base_u32 + (tile_start + k) * kv_u32 + kv_head_u32 + tid;
+                let v_idx = v_base_u32 + (tile_start + k) * kv_u32 + kv_head_u32 + v_pair;
                 v_acc += unpack2x16float(buf_a[v_idx]) * wt;
+                k += 4u;
             }
             o_pair = v_acc;
         }
@@ -779,11 +784,15 @@ fn gqa_attention(
         tile_start += 256u;
     }
 
+    // Merge the 4 V-accumulation groups ONCE after all tiles finish!
+    attn_v_sh[tid] = o_pair;
+    workgroupBarrier();
     if (tid < half) {
+        let tot = attn_v_sh[tid] + attn_v_sh[tid + 64u] + attn_v_sh[tid + 128u] + attn_v_sh[tid + 192u];
         let inv_l = 1.0 / l_cur;
         let out_base = tok * h + head * dim;
-        buf_out[out_base + 2u * tid] = o_pair.x * inv_l;
-        buf_out[out_base + 2u * tid + 1u] = o_pair.y * inv_l;
+        buf_out[out_base + 2u * tid] = tot.x * inv_l;
+        buf_out[out_base + 2u * tid + 1u] = tot.y * inv_l;
     }
 }
 

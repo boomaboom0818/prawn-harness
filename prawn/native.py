@@ -62,9 +62,8 @@ class Native(HTTPServer):
         self.hardware = analyze_hardware()
         rec = self.hardware["recommended"]
         backend = os.environ.get("PRAWN_BACKEND", rec["backend"])
-        if backend == "npu":
-            backend = "auto"
         env = dict(os.environ)
+        env.setdefault("PRAWN_ALLOW_FALLBACK", "1")
         env.setdefault("PRAWN_THREADS", str(rec["threads"]))
         env.setdefault("PRAWN_GPU_CHUNK", str(rec["gpu_chunk_tokens"]))
         env.setdefault("PRAWN_BUDGET", self.hardware["cpu"]["budget_mode"])

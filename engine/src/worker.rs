@@ -1,5 +1,7 @@
 use prawn_engine::cpu::Decoder;
 use prawn_engine::gpu::{GpuDecoder, MAX_SPEC_TOKENS};
+use prawn_engine::npu::probe_npu;
+use prawn_engine::npu_ov::{IntelNpuDecoder, NPU_MAX_SEQ, NPU_SPEC_BATCH};
 use prawn_engine::quant::QuantProfile;
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +15,7 @@ use tokenizers::Tokenizer;
 enum Engine<'a> {
     Cpu(Decoder<'a>),
     Gpu(GpuDecoder),
+    Npu(IntelNpuDecoder),
 }
 
 impl Engine<'_> {
@@ -20,6 +23,7 @@ impl Engine<'_> {
         match self {
             Self::Cpu(d) => d.reset(),
             Self::Gpu(g) => g.reset(),
+            Self::Npu(n) => n.reset(),
         }
     }
 
@@ -27,6 +31,7 @@ impl Engine<'_> {
         match self {
             Self::Cpu(d) => d.vocab_size(),
             Self::Gpu(g) => g.vocab_size(),
+            Self::Npu(n) => n.vocab_size(),
         }
     }
 
@@ -34,6 +39,7 @@ impl Engine<'_> {
         match self {
             Self::Cpu(d) => argmax_checked(&d.prefill(ids)?),
             Self::Gpu(g) => g.prefill_argmax(ids),
+            Self::Npu(n) => n.prefill_argmax(ids),
         }
     }
 
@@ -41,6 +47,7 @@ impl Engine<'_> {
         match self {
             Self::Cpu(d) => argmax_checked(&d.step(id)?),
             Self::Gpu(g) => g.step_argmax(id),
+            Self::Npu(n) => n.step_argmax(id),
         }
     }
 
@@ -48,26 +55,45 @@ impl Engine<'_> {
         match self {
             Self::Cpu(d) => d.step(id),
             Self::Gpu(g) => g.step_logits(id),
+            Self::Npu(n) => n.step_logits(id),
         }
     }
 
     fn verify_speculative(&mut self, tokens: &[usize]) -> Result<Vec<usize>, String> {
         match self {
             Self::Gpu(g) => g.verify_argmax(tokens),
-            Self::Cpu(_) => Err("speculative verify requires GPU".into()),
+            Self::Npu(n) => n.verify_argmax(tokens),
+            Self::Cpu(_) => Err("speculative verify requires GPU or NPU".into()),
         }
     }
 
-    fn rewind_gpu(&mut self, pos: usize) {
-        if let Self::Gpu(g) = self {
-            g.rewind(pos);
+    fn rewind_spec(&mut self, pos: usize) {
+        match self {
+            Self::Gpu(g) => g.rewind(pos),
+            Self::Npu(n) => n.rewind(pos),
+            Self::Cpu(_) => {}
         }
     }
 
-    fn gpu_pos(&self) -> Option<usize> {
+    fn spec_pos(&self) -> Option<usize> {
         match self {
             Self::Gpu(g) => Some(g.pos()),
-            Self::Cpu(_) => None,
+            Self::Npu(n) if n.has_spec() => Some(n.pos()),
+            _ => None,
+        }
+    }
+
+    fn spec_max_tokens(&self) -> usize {
+        match self {
+            Self::Npu(_) => NPU_SPEC_BATCH,
+            _ => MAX_SPEC_TOKENS,
+        }
+    }
+
+    fn max_context(&self) -> usize {
+        match self {
+            Self::Npu(_) => NPU_MAX_SEQ,
+            _ => 4096,
         }
     }
 
@@ -75,6 +101,7 @@ impl Engine<'_> {
         match self {
             Self::Cpu(d) => format!("cpu({}t)", d.num_threads()),
             Self::Gpu(g) => format!("gpu:{}:{}", g.info().backend.to_ascii_lowercase(), g.info().name),
+            Self::Npu(_) => "npu:intel_ai_boost".into(),
         }
     }
 }
@@ -124,22 +151,64 @@ fn load_engine<'a>(
     }
 
     let pref = backend_pref.to_ascii_lowercase();
+    let allow_fallback = std::env::var("PRAWN_ALLOW_FALLBACK")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     let prawnq = find_prawnq(dir);
 
-    // Attempt native GPU backend (Vulkan / Metal / DX12) when requested or in `auto` mode.
+    // Explicit native Intel AI Boost NPU request (or fallback-enabled auto-selection from hardware.py).
     if let Some(ref pq) = prawnq
-        && matches!(pref.as_str(), "auto" | "gpu" | "vulkan" | "metal" | "dx12")
+        && pref == "npu"
     {
-        match GpuDecoder::load_prawnq(pq, 4096, &pref) {
+        match IntelNpuDecoder::load_prawnq(pq) {
+            Ok(npu) => {
+                return Ok((Engine::Npu(npu), t0.elapsed().as_secs_f64() * 1000.0, "prawnq-npu".into()));
+            }
+            Err(err) => {
+                if !allow_fallback {
+                    return Err(format!("NPU backend requested but unavailable: {err}").into());
+                }
+                eprintln!("prawn-engine: NPU unavailable ({err}), falling back to GPU/CPU");
+            }
+        }
+    }
+
+    // Attempt native GPU backend (Vulkan / Metal / DX12) when requested or in `auto` / NPU fallback mode.
+    if let Some(ref pq) = prawnq
+        && (matches!(pref.as_str(), "auto" | "gpu" | "vulkan" | "metal" | "dx12")
+            || (pref == "npu" && allow_fallback))
+    {
+        // In `auto` mode, if no discrete GPU is present and a native Intel AI Boost NPU is ready, prefer NPU!
+        if pref == "auto" && probe_npu().runtime_ready {
+            let has_discrete = prawn_engine::gpu::enumerate_adapters_json()
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .any(|g| g["device_type"].as_str() == Some("DiscreteGpu"))
+                })
+                .unwrap_or(false);
+            if !has_discrete {
+                match IntelNpuDecoder::load_prawnq(pq) {
+                    Ok(npu) => {
+                        return Ok((Engine::Npu(npu), t0.elapsed().as_secs_f64() * 1000.0, "prawnq-npu".into()));
+                    }
+                    Err(err) => {
+                        eprintln!("prawn-engine: NPU auto-init skipped ({err}), trying GPU");
+                    }
+                }
+            }
+        }
+        let gpu_pref = if pref == "npu" { "auto" } else { pref.as_str() };
+        match GpuDecoder::load_prawnq(pq, 4096, gpu_pref) {
             Ok(gpu) => {
                 let mode = format!("prawnq-{}", gpu.info().backend.to_ascii_lowercase());
                 return Ok((Engine::Gpu(gpu), t0.elapsed().as_secs_f64() * 1000.0, mode));
             }
             Err(err) => {
-                if matches!(pref.as_str(), "gpu" | "vulkan" | "metal" | "dx12") {
+                if matches!(pref.as_str(), "gpu" | "vulkan" | "metal" | "dx12") && !allow_fallback {
                     return Err(format!("GPU backend requested ({pref}) but unavailable: {err}").into());
                 }
-                // In `auto` mode, gracefully fall back to Q4KM CPU engine!
+                // Gracefully fall back to Q4KM CPU engine!
                 eprintln!("prawn-engine: GPU unavailable ({err}), falling back to CPU");
             }
         }
@@ -206,13 +275,14 @@ fn reply(engine: &mut Engine, tok: &Tokenizer, request: Value) -> Result<Value, 
         .map_err(|_| "tokenization failed")?;
     let mut ids = vec![0usize];
     ids.extend(encoding.get_ids().iter().map(|&v| v as usize));
-    if ids.len() + max > 4096 {
+    let max_ctx = engine.max_context();
+    if ids.len() + max > max_ctx {
         return Err("context limit exceeded".into());
     }
     if request["reset"].as_bool().unwrap_or(false) {
         engine.reset();
     }
-    let spec_enabled = engine.gpu_pos().is_some()
+    let spec_enabled = engine.spec_pos().is_some()
         && std::env::var("PRAWN_SPECULATIVE").map(|v| v != "0").unwrap_or(true)
         && request["speculative"].as_bool().unwrap_or(true);
 
@@ -238,9 +308,9 @@ fn reply(engine: &mut Engine, tok: &Tokenizer, request: Value) -> Result<Value, 
         }
 
         if spec_enabled {
-            let base_pos = engine.gpu_pos().unwrap();
-            let room = 4095usize.saturating_sub(base_pos + 1);
-            let max_draft = (MAX_SPEC_TOKENS - 1).min(rem).min(room);
+            let base_pos = engine.spec_pos().unwrap();
+            let room = (max_ctx - 1).saturating_sub(base_pos + 1);
+            let max_draft = (engine.spec_max_tokens() - 1).min(rem).min(room);
             let draft = draft_ngram(&history, max_draft);
             if !draft.is_empty() {
                 spec_steps += 1;
@@ -275,7 +345,7 @@ fn reply(engine: &mut Engine, tok: &Tokenizer, request: Value) -> Result<Value, 
                     }
                 }
                 // Keep exact verified KV entries: `[base_pos .. base_pos + 1 + matched]`.
-                engine.rewind_gpu(base_pos + 1 + matched);
+                engine.rewind_spec(base_pos + 1 + matched);
                 if hit_eos {
                     reason = "stop";
                     break;

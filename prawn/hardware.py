@@ -39,12 +39,24 @@ VIRTUAL_SUBSTRINGS = (
     "citrix",
 )
 
-# Known Windows NPU PCI vendor/device prefixes and friendly-name markers.
+# Known Windows NPU PCI & ACPI device prefixes and friendly-name markers.
+# Covers AMD Ryzen 7040/8040 (XDNA1: 1502) & Ryzen AI 300/400 (XDNA2: 17F0/17F1),
+# Intel Core Ultra Series 1/2/3 AI Boost (7D1D Meteor/Arrow, 643E Lunar, AD1D Arrow, B03E Panther),
+# and Qualcomm Snapdragon X / X2 Hexagon NPU (ACPI: QCOM0D0A, QCOM0FF0, QCOM104F).
 NPU_SIGNATURES = (
-    ("amd_xdna", "AMD Ryzen AI NPU", ("ven_1022&dev_1502", "ven_1022&dev_17f0", "ven_1022&dev_17f1", "xdna", "ipu device", "amd npu", "npu compute accelerator")),
+    ("amd_xdna2", "AMD Ryzen AI XDNA2 NPU", ("ven_1022&dev_17f0", "ven_1022&dev_17f1", "xdna2", "xdna 2")),
+    ("amd_xdna", "AMD Ryzen AI XDNA NPU", ("ven_1022&dev_1502", "xdna", "ipu device", "amd npu", "npu compute accelerator")),
     ("intel_ai_boost", "Intel AI Boost NPU", ("ven_8086&dev_7d1d", "ven_8086&dev_ad1d", "ven_8086&dev_643e", "ven_8086&dev_b03e", "ai boost", "intel(r) npu")),
-    ("qualcomm_hexagon", "Qualcomm Hexagon NPU", ("hexagon", "qcom", "snapdragon", "qualcomm npu")),
+    ("qualcomm_hexagon", "Qualcomm Hexagon NPU", ("ven_qcom&dev_0d0a", "ven_qcom&dev_0ff0", "ven_qcom&dev_104f", "qcom0d0a", "qcom0ff0", "qcom104f", "hexagon", "qualcomm npu")),
 )
+
+# Intel Core Ultra integrated GPU PCI device IDs (Meteor/Lunar/Arrow/Panther Lake) that may
+# surface generically as "Intel(R) Graphics" or "Intel(R) Arc(TM) ..." depending on driver build.
+INTEL_CAPABLE_IGPU_DEVS = {
+    0x7D55, 0x7D45, 0x7D51, 0x7D41,  # Meteor Lake & Arrow Lake-H/U Arc/Xe-LPG
+    0x64A0, 0x64B0, 0x6420,          # Lunar Lake Arc 140V / 130V (Xe2)
+    0xB080, 0xB081, 0xB082, 0xB090,  # Panther Lake Arc B390 / B370 (Xe3)
+}
 
 
 def _parse_macos_vm_stat(text):
@@ -136,9 +148,16 @@ def _classify_gpu(name, vendor_id, dedicated_mib):
     vendor = VENDOR_NAMES.get(vendor_id, "unknown")
     if vendor == "apple" or "apple m" in low:
         return "apple_silicon"
-    # Discrete GPUs generally expose >= 1.5 GiB dedicated VRAM (RTX 3050=4GB, RX 7600=8GB, Arc A380=6GB).
+    # Discrete GPUs generally expose >= 1.5 GiB dedicated VRAM (RTX 3050=4GB, 4050=6GB,
+    # 5050/5060/RX 7600/9060=8GB, Arc B580=12GB, RTX 5070/5080/RX 9070=12-16GB).
     if dedicated_mib >= 1536:
-        if any(tag in low for tag in ("laptop", "mobile", "max-q", "m ", "6500m", "6600m", "7600s", "7700s", "3050", "2050", "4050", "1650")):
+        mobile_tags = (
+            "laptop", "mobile", "max-q", "m ",
+            "6500m", "6600m", "7600m", "7700m", "7600s", "7700s",
+            "a350m", "a370m", "a550m", "a730m", "a770m",
+            "2050", "3050", "4050", "1650",
+        )
+        if any(tag in low for tag in mobile_tags):
             return "mobile_gpu"
         return "desktop_gpu"
     return "integrated_gpu"
@@ -235,6 +254,7 @@ def enumerate_gpus():
                 gpus.append({
                     "name": desc.name.strip(),
                     "vendor": VENDOR_NAMES.get(desc.vendor, "unknown"),
+                    "device_id": int(desc.device),
                     "kind": kind,
                     "dedicated_mib": dedicated_mib,
                     "available_vram_mib": avail_bytes // MIB,
@@ -280,44 +300,75 @@ def detect_npu():
     sys32 = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "System32")
     dml = os.path.isfile(os.path.join(sys32, "DirectML.dll"))
     ze = os.path.isfile(os.path.join(sys32, "ze_loader.dll"))
+    xrt = os.path.isfile(os.path.join(sys32, "xrt_core.dll")) or os.path.isfile(
+        os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"), "AMD", "RyzenAI", "xrt_core.dll")
+    )
+    qnn = os.path.isfile(os.path.join(sys32, "QnnHtp.dll"))
     ov_npu = False
     repo = os.path.join(sys32, "DriverStore", "FileRepository")
     try:
         for entry in os.listdir(repo):
-            if entry.lower().startswith("ovwrapn.inf_"):
+            low_e = entry.lower()
+            if low_e.startswith("ovwrapn.inf_"):
                 base = os.path.join(repo, entry)
                 if os.path.isfile(os.path.join(base, "openvino_c.dll")) and os.path.isfile(
                     os.path.join(base, "openvino_intel_npu_plugin.dll")
                 ):
                     ov_npu = True
-                    break
+            elif low_e.startswith("amdxdna") or low_e.startswith("ipu"):
+                xrt = True
+            elif "qcnsp" in low_e or "qcom_npu" in low_e or "hexagon" in low_e:
+                qnn = True
     except OSError:
         pass
-    # Query PnP ComputeAccelerator / Neural / NPU devices via lightweight registry scan (no slow WMI/PowerShell).
+    # Query BOTH PCI (Intel AI Boost, AMD XDNA/XDNA2) AND ACPI (Qualcomm Snapdragon X / X2 Hexagon)
+    # via lightweight Windows Registry scan (zero slow WMI/PowerShell calls).
     try:
         import winreg
-        pci_root = r"SYSTEM\CurrentControlSet\Enum\PCI"
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, pci_root) as root:
-            i = 0
-            while True:
-                try:
-                    dev_id = winreg.EnumKey(root, i)
-                except OSError:
-                    break
-                i += 1
-                low_id = dev_id.lower()
-                for vendor_key, label, markers in NPU_SIGNATURES:
-                    if any(m in low_id for m in markers if m.startswith("ven_")):
-                        return {
-                            "present": True,
-                            "vendor": vendor_key,
-                            "name": label,
-                            "runtime_ready": False,
-                            "detail": (
-                                f"Detected {label} ({dev_id}); LevelZero={'present' if ze else 'absent'}, "
-                                f"OpenVINO_NPU={'present' if ov_npu else 'absent'}, DirectML={'present' if dml else 'absent'}."
-                            ),
-                        }
+        for enum_path in (r"SYSTEM\CurrentControlSet\Enum\PCI", r"SYSTEM\CurrentControlSet\Enum\ACPI"):
+            try:
+                root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, enum_path)
+            except OSError:
+                continue
+            with root:
+                i = 0
+                while True:
+                    try:
+                        dev_id = winreg.EnumKey(root, i)
+                    except OSError:
+                        break
+                    i += 1
+                    low_id = dev_id.lower()
+                    for vendor_key, label, markers in NPU_SIGNATURES:
+                        id_markers = [m for m in markers if m.startswith("ven_") or m.startswith("qcom")]
+                        if any(m in low_id for m in id_markers):
+                            if vendor_key == "intel_ai_boost":
+                                detail = (
+                                    f"Detected {label} ({dev_id}); LevelZero={'present' if ze else 'absent'}, "
+                                    f"OpenVINO_NPU={'present' if ov_npu else 'absent'}, DirectML={'present' if dml else 'absent'}."
+                                )
+                            elif vendor_key.startswith("amd_xdna"):
+                                detail = (
+                                    f"Detected {label} ({dev_id}); XDNA_driver={'present' if xrt else 'absent'}, "
+                                    f"DirectML={'present' if dml else 'absent'}. Supports Ryzen AI 300/400 XDNA2 NPU + RDNA 3.5 Vulkan iGPU."
+                                )
+                            elif vendor_key == "qualcomm_hexagon":
+                                detail = (
+                                    f"Detected {label} ({dev_id}); QNN_driver={'present' if qnn else 'absent'}, "
+                                    f"DirectML={'present' if dml else 'absent'}. Supports Snapdragon X/X2 Hexagon NPU + Adreno/ARM64."
+                                )
+                            else:
+                                detail = f"Detected {label} ({dev_id}); DirectML={'present' if dml else 'absent'}."
+                            return {
+                                "present": True,
+                                "vendor": vendor_key,
+                                "name": label,
+                                "runtime_ready": vendor_key == "intel_ai_boost" and ov_npu and ze,
+                                "ov_npu_ready": vendor_key == "intel_ai_boost" and ov_npu and ze,
+                                "xdna_driver_present": vendor_key.startswith("amd_xdna") and xrt,
+                                "qnn_driver_present": vendor_key == "qualcomm_hexagon" and qnn,
+                                "detail": detail,
+                            }
     except OSError:
         pass
     return {"present": False, "vendor": None, "name": "", "runtime_ready": False, "detail": ""}
@@ -348,9 +399,17 @@ def budget_cpu_threads(logical_cores, budget="balanced"):
 
 
 def _is_capable_igpu(gpu):
-    """Only offload to an iGPU when it has real compute shaders (e.g. Radeon 780M/890M, Intel Arc/Iris Xe)."""
+    """Only offload to an iGPU when it has real compute shaders (Radeon 780M/890M/8060S, Intel Arc/Xe/Iris Xe, Adreno)."""
+    if gpu.get("vendor") == "intel" and gpu.get("device_id") in INTEL_CAPABLE_IGPU_DEVS:
+        return True
     low = gpu.get("name", "").lower()
-    capable_markers = ("arc", "iris xe", "780m", "880m", "890m", "760m", "680m", "radeon 7", "radeon 8", "adreno")
+    capable_markers = (
+        "arc", "iris xe", "140v", "130v", "140t", "130t", "b390", "b370",
+        "780m", "760m", "740m", "680m",
+        "890m", "880m", "860m", "840m", "820m",
+        "8060s", "8050s", "8040s",
+        "radeon 7", "radeon 8", "adreno",
+    )
     return any(m in low for m in capable_markers)
 
 
@@ -391,7 +450,12 @@ def recommend_backend(profile, model_mib=DEFAULT_MODEL_MIB, kv_mib=DEFAULT_KV_SC
         if mode == "quiet":
             headroom += 256
         if gpu["available_vram_mib"] >= need_mib + headroom:
-            chunk = 16 if (is_small or mode == "quiet") else 32
+            if is_small or mode == "quiet":
+                chunk = 16
+            elif gpu["dedicated_mib"] >= 11264 and gpu["kind"] == "desktop_gpu":
+                chunk = 64
+            else:
+                chunk = 32
             return {
                 "backend": gpu["api"],
                 "fallback": ["cpu"],
@@ -406,7 +470,12 @@ def recommend_backend(profile, model_mib=DEFAULT_MODEL_MIB, kv_mib=DEFAULT_KV_SC
             }
 
     # 3. Mobile NPU (when a verified native NPU runtime is ready on the device)
-    if npu.get("present") and npu.get("runtime_ready") and ram_avail >= need_mib + 1536:
+    # Real 16 GB Intel Core Ultra laptops under multitasking (Chrome/IDE) often sit around
+    # 3-4 GiB free physical RAM; Intel NPU B=1 resident footprint is ~1.87 GiB.
+    npu_headroom = (1024 if profile["ram_total_mib"] >= 12288 else 1536) if mode != "max" else 768
+    if mode == "quiet":
+        npu_headroom += 256
+    if npu.get("present") and npu.get("runtime_ready") and ram_avail >= need_mib + npu_headroom:
         return {
             "backend": "npu",
             "fallback": ["vulkan", "cpu"],
@@ -415,9 +484,9 @@ def recommend_backend(profile, model_mib=DEFAULT_MODEL_MIB, kv_mib=DEFAULT_KV_SC
             "label": f"{npu['name']} · NPU ({mode.title()})",
             "threads": threads,
             "gpu_chunk_tokens": 16,
-            "vram_headroom_mib": 1536,
+            "vram_headroom_mib": npu_headroom,
             "process_priority": "below_normal",
-            "reason": "Dedicated mobile NPU keeps CPU and display GPU free for multitasking.",
+            "reason": "Dedicated mobile NPU runs Q4KM at ~0.2% CPU, keeping CPU and display GPU free for multitasking.",
         }
 
     # 4. Capable Integrated GPU (e.g., AMD Radeon 780M/890M, Intel Arc iGPU, Snapdragon Adreno)

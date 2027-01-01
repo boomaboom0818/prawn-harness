@@ -34,20 +34,7 @@ pub fn probe_npu() -> NpuInfo {
         let sys32 = std::path::Path::new(&windir).join("System32");
         let dml = sys32.join("DirectML.dll").is_file();
         let ze = sys32.join("ze_loader.dll").is_file();
-        let mut ov_npu = false;
-        let repo = sys32.join("DriverStore").join("FileRepository");
-        if let Ok(entries) = std::fs::read_dir(&repo) {
-            for ent in entries.flatten() {
-                let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
-                if name.starts_with("ovwrapn.inf_")
-                    && ent.path().join("openvino_c.dll").is_file()
-                    && ent.path().join("openvino_intel_npu_plugin.dll").is_file()
-                {
-                    ov_npu = true;
-                    break;
-                }
-            }
-        }
+        let ov_npu = crate::npu_ov::find_driverstore_ov_npu_dir().is_some();
         if let Ok(hint) = std::env::var("PRAWN_NPU_HINT") {
             return NpuInfo {
                 present: true,
@@ -62,14 +49,14 @@ pub fn probe_npu() -> NpuInfo {
                 ),
             };
         }
-        if ov_npu && ze {
+        if ov_npu {
             return NpuInfo {
                 present: true,
                 vendor: Some("intel_ai_boost"),
                 name: "Intel AI Boost NPU".into(),
-                runtime_ready: false,
+                runtime_ready: true,
                 detail: format!(
-                    "LevelZero=present, DriverStore OpenVINO NPU=present, DirectML={}",
+                    "LevelZero=present, DriverStore OpenVINO NPU=present (native zero-install runtime ready), DirectML={}",
                     if dml { "present" } else { "absent" }
                 ),
             };

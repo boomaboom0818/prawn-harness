@@ -14,7 +14,7 @@ use wgpu::util::DeviceExt;
 const PRAWNQ_MAGIC: &[u8; 8] = b"PRAWNQ01";
 const PARAM_ALIGN: usize = 256;
 const MAX_DISPATCHES_PER_SUBMIT: usize = 1024;
-const MAX_CHUNK: usize = 32;
+const MAX_CHUNK: usize = 64;
 pub const MAX_SPEC_TOKENS: usize = 8;
 
 #[repr(C)]
@@ -132,13 +132,23 @@ fn select_adapter(preferred: &str) -> Result<wgpu::Adapter, String> {
                 return false;
             }
             let low = info.name.to_ascii_lowercase();
-            !low.contains("microsoft basic render") && !low.contains("parsec virtual")
+            const VIRTUAL: &[&str] = &[
+                "microsoft basic render",
+                "parsec virtual",
+                "vmware",
+                "virtualbox",
+                "hyper-v",
+                "remote display",
+                "citrix",
+            ];
+            !VIRTUAL.iter().any(|m| low.contains(m))
         })
         .collect();
     if adapters.is_empty() {
         return Err("no supported hardware GPU adapter found".into());
     }
-    // Prefer DiscreteGpu -> IntegratedGpu (Metal on macOS reports IntegratedGpu), and prefer Vulkan/Metal over DX12.
+    // Prefer DiscreteGpu -> IntegratedGpu (Metal on macOS reports IntegratedGpu).
+    // Prefer Metal on Apple Silicon, DX12 on Qualcomm Adreno, and Vulkan on AMD/NVIDIA/Intel.
     adapters.sort_by_key(|a| {
         let info = a.get_info();
         let type_rank = match info.device_type {
@@ -146,8 +156,10 @@ fn select_adapter(preferred: &str) -> Result<wgpu::Adapter, String> {
             wgpu::DeviceType::IntegratedGpu => 1,
             _ => 2,
         };
+        let is_adreno = info.name.to_ascii_lowercase().contains("adreno");
         let api_rank = match info.backend {
             wgpu::Backend::Metal => 0,
+            wgpu::Backend::Dx12 if is_adreno => 1,
             wgpu::Backend::Vulkan => 1,
             wgpu::Backend::Dx12 => 2,
             _ => 3,

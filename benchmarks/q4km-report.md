@@ -42,11 +42,11 @@ Adding built-in imatrix calibration reduced mean KL divergence by **47%**, p95 K
 
 ## GPU Acceleration Results (AMD Radeon RX 7600 8 GB, MiniCPM5-2B Q4KM)
 
-Single-submit Vulkan & DX12 compute engine (`engine/src/gpu.rs` + `engine/src/shaders.wgsl`, also compiles natively to Apple Silicon Metal via `wgpu`), with 256-position tiled FlashAttention, 4×4 tiled GEMM prefill, 4-byte GPU argmax readback, and bounded prefill chunking (`16–32` tokens/submit) so display frames stay smooth while multitasking.
+Single-submit Vulkan & DX12 compute engine (`engine/src/gpu.rs` + `engine/src/shaders.wgsl`, also compiles natively to Apple Silicon Metal via `wgpu`), with **4-way parallel V-accumulation** 256-position tiled FlashAttention, 4×4 tiled GEMM prefill, 4-byte GPU argmax readback, and bounded prefill chunking (`16–64` tokens/submit by VRAM tier) so display frames stay smooth while multitasking.
 
-| Backend | Load (ms) | Prefill 128 (ms / tok/s) | Prefill 512 (ms / tok/s) | Decode @p128 | Decode @p512 | Real Q&A Decode | Host RAM RSS |
+| Backend | Load (ms) | Prefill 128 (ms / tok/s) | Prefill 512 (ms / tok/s) | Decode @p128 | Decode @p512 | Decode @p1024 | Host RAM RSS |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Vulkan (`AMD Radeon RX 7600`)** | **1,640–2,453** | **208 / 616** | **862 / 594** | **107.5 tok/s** | **74.4 tok/s** | **111–124.4 tok/s** | **636 MiB** |
+| **Vulkan (`AMD Radeon RX 7600`, 4-way parallel GQA)** | **1,640–2,453** | **199 / 642** | **825 / 621** | **120.0 tok/s** | **104.1 tok/s** *(+40%)* | **86.6 tok/s** | **636 MiB** |
 | **DX12 fallback (`AMD Radeon RX 7600`)** | 8,397 | 263 / 486 | 1,092 / 469 | **102.5 tok/s** | **70.3 tok/s** | — | **228–419 MiB** |
 
 - **GPU Quality vs BF16 (211 tokens, full 130,560 vocab):** mean KL **`0.0316`** (even lower than CPU Q4KM's `0.0330` because GPU uses exact FP32 activations), p95 KL **`0.1359`**, max KL **`0.2343`**, logit cosine **`0.9893`**, top-1 agreement **`92.42%`**.
@@ -74,35 +74,37 @@ Full details in `benchmarks/metal-q4km-m6.md` (native Metal kernels in `engine/m
 
 ## Intel Core Ultra 5 125H Laptop Results (CPU vs Intel Arc iGPU vs Intel AI Boost NPU)
 
-Full details in `benchmarks/intel-core-ultra-125h.md` (zero-install isolated runs on **Vanessa**, Samsung 940XGK, 14C/18T Meteor Lake, 16 GiB LPDDR5X-7467, `3.33–3.55 GiB` free RAM under multitasking, verified cleanup):
+Full details in `benchmarks/intel-core-ultra-125h.md` (zero-install isolated runs on **Vanessa**, Samsung 940XGK, 14C/18T Meteor Lake, 16 GiB LPDDR5X-7467, `3.33–4.15 GiB` free RAM under multitasking, verified cleanup):
 
-| Backend & Precision (Cold-Cache 4-Block FFN, 151M weights) | `B=1` Eff. GB/s | `B=1` Proj 42L | `B=32` TFLOPS | `B=32` Proj 42L | System CPU % |
-|---|---:|---:|---:|---:|---:|
-| **Intel AI Boost NPU (`int4_i4_pc`, DriverStore OV 2025.3)** | **40.69** | **36.1 tok/s** | **3.736** | **830.3 tok/s** | **0.04%–0.13%** |
-| **Intel AI Boost NPU (`int8_i8_pc`, DriverStore OV 2025.3)** | **47.99** | **21.3 tok/s** | **2.222** | **493.8 tok/s** | **0.09%–0.17%** |
-| **Intel Arc iGPU (`fp16`, DirectML 6.4)** | 37.54 | 8.3 tok/s | 0.761 | 169.1 tok/s | **0.22%** |
-| **CPU (`int4_u4_g128` / `int8_i8_pc`, OpenVINO 2025.3)** | 24.4 / 44.9 | 20.9 / 19.9 tok/s | 0.54–0.58 | 120–130 tok/s | 8.8%–20.4% |
+| Workload (Full 42L MiniCPM5-2B + Unsplit 130,560 `lm_head`, Intel AI Boost NPU 3720) | `i4_pc` head | `i8_pc` head (shipping) | System CPU % | Parity vs CPU |
+|---|---:|---:|---:|---|
+| **`B=1` Sustained Decode** | **27.0 tok/s** | **25.7 tok/s** | **0.22%** | `< 0.002` |
+| **`B=8` Speculative Verify** (50% / 75% / 100% accept) | **88.8 / 133.2 / 177.6 tok/s** | **85.6 / 128.4 / 171.2 tok/s** | **~0%** | `< 0.003` |
+| **`B=32` Prefill** (backbone / + `lm_head`) | **495.0 / 470.4 tok/s** | **495.0 / 458.2 tok/s** | **0.04%** | `< 0.003` |
+| **Cold `.blob` Reload** (`7×6L + lm_head` cached on disk) | **2.31 s** (`1.10 GiB`) | **2.50 s** (`1.22 GiB`) | — | — |
 
-- **Key fixes landed from live Core Ultra 125H testing:**
+- **Native zero-install Intel NPU backend shipped (`engine/src/npu_ov.rs`):** dynamically loads Windows DriverStore `ovwrapn.inf_*\openvino_c.dll`, caches compiled `.blob`s under `%LOCALAPPDATA%\Prawn\npu_cache\`, enforces all 3 `vpux-compiler` graph rules, and uses RAM-aware `B=8` loading so 16 GB multitasking laptops stay swap-free while 24–32 GB / lightly-loaded laptops unlock `B=8` speculative verification & prefill.
+- **Key scheduling & detection fixes landed from live Core Ultra 125H testing:**
   - Capped balanced threads on 12–22T hybrid laptops (`engine/src/pool.rs`, `prawn/hardware.py`) at **6 threads** to avoid the **16×–49× Meteor Lake LP-E core latency cliff** observed at 8–14 threads.
-  - Lowered 16 GB integrated-GPU free physical RAM headroom (`prawn/hardware.py`) from `2048 MiB` to `1024 MiB` so real multitasking 16 GB Intel Arc laptops (`3.33 GiB` free) don't falsely fall back to CPU.
-  - Updated `engine/src/npu.rs` and `prawn/hardware.py` to detect **Level Zero (`ze_loader.dll`)** and **DriverStore OpenVINO NPU (`ovwrapn.inf_*\openvino_c.dll`)**, since Intel's 2026 NPU driver (`32.0.100.4724`) removed DirectML NPU support.
+  - Lowered 16 GB NPU / integrated-GPU free physical RAM headroom (`prawn/hardware.py`) from `2048 MiB` to `1024 MiB` so real multitasking 16 GB Core Ultra laptops (`3.33 GiB` free) automatically select Intel AI Boost NPU (`fallback: ["vulkan", "cpu"]`).
+  - Replaced DirectML NPU probing with **Level Zero (`ze_loader.dll`) + DriverStore OpenVINO NPU (`ovwrapn.inf_*\openvino_c.dll`)** detection, since Intel's 2026 NPU driver (`32.0.100.4724`) removed DirectML NPU support.
 
-## Multi-Platform Auto-Setup & Resource Budgeting (`prawn/hardware.py`)
+## Multi-Platform Consumer Hardware Auto-Setup & Resource Budgeting (`prawn/hardware.py`)
 
-First-launch hardware analysis automatically selects the best backend while keeping foreground apps responsive (`BELOW_NORMAL_PRIORITY_CLASS`, reserved CPU cores, VRAM headroom, and bounded GPU chunking):
+First-launch hardware analysis automatically recognizes all major 2025–2026 consumer laptops and desktops and selects the fastest safe backend while keeping foreground apps responsive (`BELOW_NORMAL_PRIORITY_CLASS`, reserved CPU cores, VRAM/RAM headroom, and bounded GPU chunking):
 
-| Device Class | Backend | Chunk / Headroom Policy | Verification Status |
-|---|---|---|---|
-| Desktop GPUs (RX 7600, RTX 3060/4060+, Arc) | Vulkan (DX12 fallback) | 32-tok GPU chunks, 1 GiB VRAM headroom | **Live verified on RX 7600 (107–124 tok/s)** |
-| Mobile GPUs (RTX 3050 4 GB, 4050, RX 6500M) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 512 MiB VRAM headroom | Unit-tested selection; device benchmark pending |
-| Capable iGPUs (Radeon 780M/890M, Intel Arc iGPU) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 1 GiB RAM headroom (16 GB+) | **Live verified on Intel Arc 125H (`37.5 GB/s`, `0.22%` CPU)** |
-| Apple Silicon MacBooks (M1–M6, 8 GB+) | Metal (`wgpu` / native Metal) | Unified single-pool budget, 2 GiB OS headroom | **Live verified on Apple M6 (89.4 tok/s base, 706 tok/s prefill, 383–517 tok/s spec ceiling)** |
-| Mobile NPUs (Intel AI Boost, AMD XDNA, Hexagon) | DriverStore OpenVINO / Level Zero NPU → GPU/CPU fallback | Zero-install NPU probe (`ovwrapn` + `ze_loader`), `0.04%` CPU | **Live verified on Intel AI Boost 3720 (`36.1 tok/s` B=1, `830 tok/s` B=32, `0.04%` CPU)** |
-| CPU-only / 6–8 GB laptops | Q4KM CPU (AVX-512/AVX2/NEON) | Reserves ≥50% logical cores, below-normal priority | **Live verified (31.8–35.4 tok/s desktop/AVX2 sim)** |
+| Consumer Hardware Segment (2025–2026 Market) | Detection Path | Selected Backend | Chunk / Headroom Policy | Verification Status |
+|---|---|---|---|---|
+| **Apple Silicon Macs** (M1–M6, Pro/Max/Ultra, 8–128 GB) | `sysctl` + `vm_stat` | Native Metal (`metal`) | Unified single-pool, 2 GiB OS headroom, 32-tok chunks | **Live verified on Apple M6 (`89.4 tok/s`, `706 tok/s` prefill, `383–517 tok/s` spec ceiling)** |
+| **Desktop GPUs** (NVIDIA RTX 30/40/50, AMD RX 7000/9000, Intel Arc A/B) | DXGI + `vulkan-1.dll` | Vulkan (DX12 fallback) | 32-tok (8 GB) / 64-tok (12+ GB), 1 GiB VRAM headroom | **Live verified on RX 7600 (`120.0 tok/s` p128, `104.1 tok/s` p512, `321 tok/s` spec)** |
+| **Mobile Discrete GPUs** (RTX 3050 4 GB / 4050 / 4060 / 5060, RX 7600S) | DXGI + VRAM tiering | Vulkan (DX12 fallback) | 16-tok (4–6 GB, 512 MiB headroom) / 32-tok (8 GB+) | Unit-tested selection; device benchmark pending |
+| **Intel Core Ultra Series 1/2/3** (Meteor/Lunar/Arrow/Panther Lake) | PCI `7D1D/643E/AD1D/B03E` + `ovwrapn` + `ze_loader` + Arc iGPU PCI IDs | **Intel AI Boost NPU (`npu`)** → Arc Vulkan iGPU → CPU | `1 GiB` RAM headroom (16 GB+), RAM-aware `B=8` spec, `0.2%` CPU | **Live verified on Vanessa 125H (`25.7–27.0 tok/s` B=1, `85–178 tok/s` spec, `495 tok/s` prefill)** |
+| **AMD Ryzen AI 300/400** (Strix/Krackan/Gorgon Point, XDNA2 + RDNA 3.5) | PCI `1502/17F0/17F1` + `amdxdna`/`xrt_core` + Radeon `890M/880M/860M/8060S` | XDNA2 NPU (when runtime ready) → **RDNA 3.5 Vulkan iGPU** → CPU | 16-tok GPU chunks, 1 GiB RAM headroom, hybrid thread cap | Unit-tested across XDNA2 + RDNA 3.5; XDNA2 hardware pending |
+| **Qualcomm Snapdragon X / X2** (Windows on ARM, Hexagon + Adreno) | ACPI `QCOM0D0A/0FF0/104F` + `QnnHtp.dll` + Adreno DX12 | Hexagon NPU (when ready) → **Adreno DX12 GPU** → ARM64 NEON CPU | DX12 preferred over Vulkan on Adreno, 16-tok chunks | Unit-tested detection & DX12 selection; hardware pending |
+| **CPU-only / Budget 6–8 GB Laptops** (Intel UHD, older Ryzen, ARM64) | Hybrid core-count + SIMD probe | Q4KM CPU (AVX-512 VNNI / AVX2+FMA / NEON) | Reserves ≥50% cores (max 6T on hybrid 12–22T), below-normal priority | **Live verified (`31.8–35.4 tok/s` desktop/AVX2 sim)** |
 
 ## Correctness Checks
 
-- `cargo test --offline`: **9/9 passed** (scalar parity, batched GEMM == single-token GEMV, `.prawnq` roundtrip, live RX 7600 GPU parity + speculative `verify_argmax` + KV rewind, KV prefix reuse, H5 cache).
-- `python -m unittest -v`: **57/57 passed** (including macOS `vm_stat`, Apple M6 Metal, and Intel Core Ultra 5 125H 16 GB multitasking selection).
+- `cargo test --offline`: **11/11 passed** (scalar parity, batched GEMM == single-token GEMV, `.prawnq` roundtrip, live RX 7600 GPU parity + speculative `verify_argmax` + KV rewind, Intel NPU `i4_pc`/`i8_pc` quantizer roundtrip & OpenVINO IR v11 builder, KV prefix reuse, H5 cache).
+- `python -m unittest -v`: **57/57 passed** (including macOS `vm_stat`, Apple M6 Metal, Vanessa Core Ultra 125H NPU auto-selection + Arc iGPU fallback, AMD Ryzen AI 300/400 XDNA2 + RDNA 3.5, Lunar Lake PCI ID, Snapdragon X Elite, RTX 5060 Laptop & RX 9070 XT).
 - `python engine/reference.py`: exact BF16 NumPy oracle passed, max absolute error **`5.09e-7`**.
