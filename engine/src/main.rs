@@ -15,16 +15,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if prompt.is_empty() || count == 0 || limit > 4096 {
         return Err("require prompt, positive count and <=4096 total tokens".into());
     }
+    let start = std::time::Instant::now();
     let bytes = fs::read(dir.join("model.safetensors"))?;
     let mut decoder = Decoder::load(
         &fs::read_to_string(dir.join("config.json"))?,
         &bytes,
         limit - 1,
     )?;
-    let mut logits = vec![];
-    for id in prompt {
-        logits = decoder.step(id)?
-    }
+    let loaded = start.elapsed();
+    let mut logits = decoder.prefill(&prompt)?;
+    let ready = start.elapsed();
     for i in 0..count {
         if !logits.iter().all(|v| v.is_finite()) {
             return Err("nonfinite logits".into());
@@ -41,6 +41,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if i + 1 < count {
             logits = decoder.step(id)?
         }
+    }
+    if env::var_os("PRAWN_TIMING").is_some() {
+        eprintln!(
+            "{}",
+            serde_json::json!({"load_ms":loaded.as_secs_f64()*1000.,"prefill_ms":(ready-loaded).as_secs_f64()*1000.,"decode_ms":(start.elapsed()-ready).as_secs_f64()*1000.})
+        );
     }
     Ok(())
 }
