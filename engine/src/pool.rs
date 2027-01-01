@@ -78,13 +78,15 @@ impl ThreadPool {
             }
             _ => {
                 // Balanced default: reserve >=50% of logical capacity so foreground apps stay smooth.
+                // Cap 12..=22-thread Intel hybrid laptops (e.g. Core Ultra 125H=18T, 155H=22T) at 6
+                // threads so barrier-synced GEMV avoids spilling onto slow SoC-tile LP-E cores.
                 if logical <= 2 {
                     1
                 } else if logical <= 4 {
                     (logical - 1).max(2)
                 } else if logical <= 8 {
                     (logical / 2).max(2)
-                } else if logical <= 16 {
+                } else if logical <= 22 {
                     (logical / 2).min(6)
                 } else {
                     (logical / 2).min(8)

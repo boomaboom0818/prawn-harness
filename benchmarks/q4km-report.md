@@ -72,6 +72,22 @@ Full details in `benchmarks/metal-q4km-m6.md` (native Metal kernels in `engine/m
 - **Speculative verification (`K=8` / `K=16` full 42L + `lm_head`):** **`20.88 ms`** for `K=8` (**191.6–383.1 tok/s** at 50–100% accept), **`30.95 ms`** for `K=16` (**258.5–516.9 tok/s** at 50–100% accept).
 - **Hardware auto-setup (`prawn/hardware.py`):** Verified live via `vm_stat` (`22,979 / 32,768 MiB` available -> recommends `metal` on `Apple M6 GPU`).
 
+## Intel Core Ultra 5 125H Laptop Results (CPU vs Intel Arc iGPU vs Intel AI Boost NPU)
+
+Full details in `benchmarks/intel-core-ultra-125h.md` (zero-install isolated runs on **Vanessa**, Samsung 940XGK, 14C/18T Meteor Lake, 16 GiB LPDDR5X-7467, `3.33–3.55 GiB` free RAM under multitasking, verified cleanup):
+
+| Backend & Precision (Cold-Cache 4-Block FFN, 151M weights) | `B=1` Eff. GB/s | `B=1` Proj 42L | `B=32` TFLOPS | `B=32` Proj 42L | System CPU % |
+|---|---:|---:|---:|---:|---:|
+| **Intel AI Boost NPU (`int4_i4_pc`, DriverStore OV 2025.3)** | **40.69** | **36.1 tok/s** | **3.736** | **830.3 tok/s** | **0.04%–0.13%** |
+| **Intel AI Boost NPU (`int8_i8_pc`, DriverStore OV 2025.3)** | **47.99** | **21.3 tok/s** | **2.222** | **493.8 tok/s** | **0.09%–0.17%** |
+| **Intel Arc iGPU (`fp16`, DirectML 6.4)** | 37.54 | 8.3 tok/s | 0.761 | 169.1 tok/s | **0.22%** |
+| **CPU (`int4_u4_g128` / `int8_i8_pc`, OpenVINO 2025.3)** | 24.4 / 44.9 | 20.9 / 19.9 tok/s | 0.54–0.58 | 120–130 tok/s | 8.8%–20.4% |
+
+- **Key fixes landed from live Core Ultra 125H testing:**
+  - Capped balanced threads on 12–22T hybrid laptops (`engine/src/pool.rs`, `prawn/hardware.py`) at **6 threads** to avoid the **16×–49× Meteor Lake LP-E core latency cliff** observed at 8–14 threads.
+  - Lowered 16 GB integrated-GPU free physical RAM headroom (`prawn/hardware.py`) from `2048 MiB` to `1024 MiB` so real multitasking 16 GB Intel Arc laptops (`3.33 GiB` free) don't falsely fall back to CPU.
+  - Updated `engine/src/npu.rs` and `prawn/hardware.py` to detect **Level Zero (`ze_loader.dll`)** and **DriverStore OpenVINO NPU (`ovwrapn.inf_*\openvino_c.dll`)**, since Intel's 2026 NPU driver (`32.0.100.4724`) removed DirectML NPU support.
+
 ## Multi-Platform Auto-Setup & Resource Budgeting (`prawn/hardware.py`)
 
 First-launch hardware analysis automatically selects the best backend while keeping foreground apps responsive (`BELOW_NORMAL_PRIORITY_CLASS`, reserved CPU cores, VRAM headroom, and bounded GPU chunking):
@@ -80,13 +96,13 @@ First-launch hardware analysis automatically selects the best backend while keep
 |---|---|---|---|
 | Desktop GPUs (RX 7600, RTX 3060/4060+, Arc) | Vulkan (DX12 fallback) | 32-tok GPU chunks, 1 GiB VRAM headroom | **Live verified on RX 7600 (107–124 tok/s)** |
 | Mobile GPUs (RTX 3050 4 GB, 4050, RX 6500M) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 512 MiB VRAM headroom | Unit-tested selection; device benchmark pending |
-| Capable iGPUs (Radeon 780M/890M, Intel Arc iGPU) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 2 GiB RAM headroom | Unit-tested selection; device benchmark pending |
+| Capable iGPUs (Radeon 780M/890M, Intel Arc iGPU) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 1 GiB RAM headroom (16 GB+) | **Live verified on Intel Arc 125H (`37.5 GB/s`, `0.22%` CPU)** |
 | Apple Silicon MacBooks (M1–M6, 8 GB+) | Metal (`wgpu` / native Metal) | Unified single-pool budget, 2 GiB OS headroom | **Live verified on Apple M6 (89.4 tok/s base, 706 tok/s prefill, 383–517 tok/s spec ceiling)** |
-| Mobile NPUs (AMD XDNA, Intel AI Boost, Hexagon) | NPU probe → GPU/CPU fallback | Detects PCI/PnP NPU + DirectML, ready for NPU device test | Detection & fallback tested; native NPU graph test pending |
+| Mobile NPUs (Intel AI Boost, AMD XDNA, Hexagon) | DriverStore OpenVINO / Level Zero NPU → GPU/CPU fallback | Zero-install NPU probe (`ovwrapn` + `ze_loader`), `0.04%` CPU | **Live verified on Intel AI Boost 3720 (`36.1 tok/s` B=1, `830 tok/s` B=32, `0.04%` CPU)** |
 | CPU-only / 6–8 GB laptops | Q4KM CPU (AVX-512/AVX2/NEON) | Reserves ≥50% logical cores, below-normal priority | **Live verified (31.8–35.4 tok/s desktop/AVX2 sim)** |
 
 ## Correctness Checks
 
 - `cargo test --offline`: **9/9 passed** (scalar parity, batched GEMM == single-token GEMV, `.prawnq` roundtrip, live RX 7600 GPU parity + speculative `verify_argmax` + KV rewind, KV prefix reuse, H5 cache).
-- `python -m unittest -v`: **56/56 passed** (including macOS `vm_stat` parsing and Apple M6 Metal selection).
+- `python -m unittest -v`: **57/57 passed** (including macOS `vm_stat`, Apple M6 Metal, and Intel Core Ultra 5 125H 16 GB multitasking selection).
 - `python engine/reference.py`: exact BF16 NumPy oracle passed, max absolute error **`5.09e-7`**.

@@ -31,13 +31,23 @@ pub fn probe_npu() -> NpuInfo {
     #[cfg(target_os = "windows")]
     {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-        let dml = std::path::Path::new(&windir)
-            .join("System32")
-            .join("DirectML.dll")
-            .is_file();
-        // Lightweight PnP PCI ID check via Windows Registry isn't required to link winreg;
-        // Python hardware analyzer + wgpu probe cover full adapter discovery, while
-        // PRAWN_NPU_HINT allows explicit testing on NPU machines.
+        let sys32 = std::path::Path::new(&windir).join("System32");
+        let dml = sys32.join("DirectML.dll").is_file();
+        let ze = sys32.join("ze_loader.dll").is_file();
+        let mut ov_npu = false;
+        let repo = sys32.join("DriverStore").join("FileRepository");
+        if let Ok(entries) = std::fs::read_dir(&repo) {
+            for ent in entries.flatten() {
+                let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("ovwrapn.inf_")
+                    && ent.path().join("openvino_c.dll").is_file()
+                    && ent.path().join("openvino_intel_npu_plugin.dll").is_file()
+                {
+                    ov_npu = true;
+                    break;
+                }
+            }
+        }
         if let Ok(hint) = std::env::var("PRAWN_NPU_HINT") {
             return NpuInfo {
                 present: true,
@@ -45,7 +55,21 @@ pub fn probe_npu() -> NpuInfo {
                 name: hint,
                 runtime_ready: false,
                 detail: format!(
-                    "DirectML={} — native NPU graph runner pending device validation.",
+                    "DirectML={}, LevelZero={}, OpenVINO_NPU={}",
+                    if dml { "present" } else { "absent" },
+                    if ze { "present" } else { "absent" },
+                    if ov_npu { "present" } else { "absent" }
+                ),
+            };
+        }
+        if ov_npu && ze {
+            return NpuInfo {
+                present: true,
+                vendor: Some("intel_ai_boost"),
+                name: "Intel AI Boost NPU".into(),
+                runtime_ready: false,
+                detail: format!(
+                    "LevelZero=present, DriverStore OpenVINO NPU=present, DirectML={}",
                     if dml { "present" } else { "absent" }
                 ),
             };
@@ -56,7 +80,7 @@ pub fn probe_npu() -> NpuInfo {
             name: String::new(),
             runtime_ready: false,
             detail: if dml {
-                "DirectML.dll present; no dedicated NPU PCI device claimed.".into()
+                "DirectML.dll present; no dedicated NPU runtime detected.".into()
             } else {
                 "No NPU runtime detected.".into()
             },

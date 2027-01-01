@@ -133,6 +133,24 @@ class HardwareAnalyzerTests(unittest.TestCase):
         self.assertEqual(rec["threads"], 6)
         self.assertEqual(rec["vram_headroom_mib"], 2048)
 
+    def test_intel_core_ultra_125h_16gb_laptop_under_multitasking_load(self):
+        # Matches real live telemetry from Vanessa (Samsung 940XGK, Core Ultra 5 125H, 16 GB RAM, 3.33 GiB free)
+        prof = self._profile(
+            15890, 3407, 18,
+            gpus=[
+                {"name": "Intel(R) Arc(TM) Graphics", "vendor": "intel", "kind": "integrated_gpu",
+                 "dedicated_mib": 128, "available_vram_mib": 9057, "shared_mib": 9057, "api": "vulkan"},
+            ],
+            npu={"present": True, "vendor": "intel_ai_boost", "name": "Intel AI Boost NPU", "runtime_ready": False},
+        )
+        rec = recommend_backend(prof, budget="balanced")
+        self.assertEqual(rec["backend"], "vulkan")
+        self.assertEqual(rec["device"], "Intel(R) Arc(TM) Graphics")
+        self.assertEqual(rec["device_class"], "integrated_gpu")
+        self.assertEqual(rec["threads"], 6)  # avoids 18T Meteor Lake LP-E core cliff
+        self.assertEqual(rec["gpu_chunk_tokens"], 16)
+        self.assertEqual(rec["vram_headroom_mib"], 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -277,7 +277,22 @@ def detect_npu():
     if os.name != "nt":
         return {"present": False, "vendor": None, "name": "", "runtime_ready": False, "detail": ""}
 
-    dml = os.path.isfile(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "System32", "DirectML.dll"))
+    sys32 = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "System32")
+    dml = os.path.isfile(os.path.join(sys32, "DirectML.dll"))
+    ze = os.path.isfile(os.path.join(sys32, "ze_loader.dll"))
+    ov_npu = False
+    repo = os.path.join(sys32, "DriverStore", "FileRepository")
+    try:
+        for entry in os.listdir(repo):
+            if entry.lower().startswith("ovwrapn.inf_"):
+                base = os.path.join(repo, entry)
+                if os.path.isfile(os.path.join(base, "openvino_c.dll")) and os.path.isfile(
+                    os.path.join(base, "openvino_intel_npu_plugin.dll")
+                ):
+                    ov_npu = True
+                    break
+    except OSError:
+        pass
     # Query PnP ComputeAccelerator / Neural / NPU devices via lightweight registry scan (no slow WMI/PowerShell).
     try:
         import winreg
@@ -298,7 +313,10 @@ def detect_npu():
                             "vendor": vendor_key,
                             "name": label,
                             "runtime_ready": False,
-                            "detail": f"Detected {label} ({dev_id}); DirectML={'present' if dml else 'absent'}. Native NPU graph runner pending device validation.",
+                            "detail": (
+                                f"Detected {label} ({dev_id}); LevelZero={'present' if ze else 'absent'}, "
+                                f"OpenVINO_NPU={'present' if ov_npu else 'absent'}, DirectML={'present' if dml else 'absent'}."
+                            ),
                         }
     except OSError:
         pass
@@ -316,13 +334,15 @@ def budget_cpu_threads(logical_cores, budget="balanced"):
     if mode == "max":
         return min(16, max(1, logical // 2 if logical >= 8 else logical))
     # "balanced" (default): keep at least ~50% of logical capacity free for Chrome/IDE/calls.
+    # Cap 12..=22-thread Intel hybrid laptops (Core Ultra 125H=18T, 155H=22T) at 6 threads
+    # so barrier-synced GEMV avoids spilling onto slow SoC-tile LP-E cores.
     if logical <= 2:
         return 1
     if logical <= 4:
         return max(2, logical - 1)
     if logical <= 8:
         return max(2, logical // 2)
-    if logical <= 16:
+    if logical <= 22:
         return min(6, logical // 2)
     return min(8, logical // 2)
 
@@ -404,7 +424,11 @@ def recommend_backend(profile, model_mib=DEFAULT_MODEL_MIB, kv_mib=DEFAULT_KV_SC
     igpus = [g for g in gpus if g["kind"] == "integrated_gpu" and g["api"] in ("vulkan", "dx12") and _is_capable_igpu(g)]
     igpus.sort(key=lambda g: g["available_vram_mib"], reverse=True)
     for gpu in igpus:
-        headroom = 2048 if mode != "max" else 1024
+        # Real 16 GB Windows laptops under normal multitasking (Chrome/IDE) often sit around
+        # 3-4 GiB free physical RAM while Windows standby/shared GPU budget has 8-9 GiB free.
+        headroom = (1024 if profile["ram_total_mib"] >= 12288 else 1536) if mode != "max" else 768
+        if mode == "quiet":
+            headroom += 256
         if ram_avail >= need_mib + headroom and gpu["available_vram_mib"] >= need_mib + 512:
             return {
                 "backend": gpu["api"],
