@@ -1,6 +1,6 @@
 import unittest
 
-from prawn.hardware import budget_cpu_threads, recommend_backend
+from prawn.hardware import _parse_macos_vm_stat, budget_cpu_threads, recommend_backend
 
 
 class HardwareAnalyzerTests(unittest.TestCase):
@@ -106,6 +106,32 @@ class HardwareAnalyzerTests(unittest.TestCase):
         self.assertEqual(budget_cpu_threads(16, "quiet"), 4)
         self.assertEqual(budget_cpu_threads(8, "balanced"), 4)
         self.assertEqual(budget_cpu_threads(8, "quiet"), 2)
+
+    def test_macos_vm_stat_parsing_and_m6_selection(self):
+        sample = (
+            "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+            "Pages free:                               1139673.\n"
+            "Pages active:                              355926.\n"
+            "Pages inactive:                            343387.\n"
+            "Pages speculative:                          11730.\n"
+            "Pages wired down:                          127779.\n"
+            "Pages purgeable:                            10715.\n"
+        )
+        avail_mib = _parse_macos_vm_stat(sample) // (1024 * 1024)
+        self.assertEqual(avail_mib, (1139673 + 343387 + 11730 + 10715) * 16384 // (1024 * 1024))
+        prof = self._profile(
+            32768, avail_mib, 12,
+            gpus=[
+                {"name": "Apple M6 GPU", "vendor": "apple", "kind": "apple_silicon",
+                 "dedicated_mib": 32768, "available_vram_mib": avail_mib, "shared_mib": 32768, "api": "metal"},
+            ],
+            platform="macos", arch="arm64",
+        )
+        rec = recommend_backend(prof)
+        self.assertEqual(rec["backend"], "metal")
+        self.assertEqual(rec["device"], "Apple M6 GPU")
+        self.assertEqual(rec["threads"], 6)
+        self.assertEqual(rec["vram_headroom_mib"], 2048)
 
 
 if __name__ == "__main__":

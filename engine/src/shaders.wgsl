@@ -742,6 +742,7 @@ fn gqa_attention(
             workgroupBarrier();
         }
         let tile_max = attn_red[0];
+        workgroupBarrier();
         let m_new = max(m_cur, tile_max);
         let alpha = exp(m_cur - m_new);
 
@@ -813,13 +814,15 @@ fn argmax_pass1(
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
     let vocab = params.p0;
+    let tok = wg.y;
     let tid = lid.x;
     let stride = 256u * 256u;
+    let base_b = tok * vocab;
     var best_v: f32 = -3.4028234e38;
     var best_i: u32 = 0u;
     var i = wg.x * 256u + tid;
     while (i < vocab) {
-        let v = buf_b[i];
+        let v = buf_b[base_b + i];
         if (v > best_v) {
             best_v = v;
             best_i = i;
@@ -839,16 +842,22 @@ fn argmax_pass1(
         workgroupBarrier();
     }
     if (tid == 0u) {
-        buf_out[wg.x] = am_val[0];
-        buf_aux[wg.x] = am_idx[0];
+        let out_slot = tok * 256u + wg.x;
+        buf_out[out_slot] = am_val[0];
+        buf_aux[out_slot] = am_idx[0];
     }
 }
 
 @compute @workgroup_size(256, 1, 1)
-fn argmax_pass2(@builtin(local_invocation_id) lid: vec3<u32>) {
+fn argmax_pass2(
+    @builtin(workgroup_id) wg: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let tok = wg.y;
     let tid = lid.x;
-    am_val[tid] = buf_b[tid];
-    am_idx[tid] = buf_a[tid];
+    let in_slot = tok * 256u + tid;
+    am_val[tid] = buf_b[in_slot];
+    am_idx[tid] = buf_a[in_slot];
     workgroupBarrier();
     for (var s = 128u; s > 0u; s >>= 1u) {
         if (tid < s) {
@@ -860,6 +869,6 @@ fn argmax_pass2(@builtin(local_invocation_id) lid: vec3<u32>) {
         workgroupBarrier();
     }
     if (tid == 0u) {
-        buf_aux[0] = am_idx[0];
+        buf_aux[tok] = am_idx[0];
     }
 }

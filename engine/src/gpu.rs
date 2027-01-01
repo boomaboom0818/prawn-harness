@@ -15,6 +15,7 @@ const PRAWNQ_MAGIC: &[u8; 8] = b"PRAWNQ01";
 const PARAM_ALIGN: usize = 256;
 const MAX_DISPATCHES_PER_SUBMIT: usize = 1024;
 const MAX_CHUNK: usize = 32;
+pub const MAX_SPEC_TOKENS: usize = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -498,7 +499,7 @@ impl GpuDecoder {
         let up_buf = make_storage("up", MAX_CHUNK * m * 4, wgpu::BufferUsages::STORAGE);
         let logits_buf = make_storage(
             "logits",
-            vocab * 4,
+            MAX_SPEC_TOKENS * vocab * 4,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let logits_readback = make_storage(
@@ -506,16 +507,16 @@ impl GpuDecoder {
             vocab * 4,
             wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         );
-        let am_val_buf = make_storage("am_val", 256 * 4, wgpu::BufferUsages::STORAGE);
-        let am_idx_buf = make_storage("am_idx", 256 * 4, wgpu::BufferUsages::STORAGE);
+        let am_val_buf = make_storage("am_val", MAX_SPEC_TOKENS * 256 * 4, wgpu::BufferUsages::STORAGE);
+        let am_idx_buf = make_storage("am_idx", MAX_SPEC_TOKENS * 256 * 4, wgpu::BufferUsages::STORAGE);
         let argmax_out_buf = make_storage(
             "argmax_out",
-            16,
+            (MAX_SPEC_TOKENS * 4).max(16),
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
         let argmax_readback = make_storage(
             "argmax_rb",
-            16,
+            (MAX_SPEC_TOKENS * 4).max(16),
             wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         );
 
@@ -754,16 +755,20 @@ impl GpuDecoder {
     }
 
     /// Run a chunk of `1..=chunk_tokens` tokens in ONE GPU command buffer.
-    /// If `want_head` is true, projects the LAST token's hidden state through `lm_head`
-    /// and optionally runs GPU argmax (returning `Some(next_token_id)` with 4-byte readback!).
-    fn run_chunk(
+    /// `head_count`: 0 (prefill interior), 1 (last token), or `batch` (speculative verify ALL `K <= MAX_SPEC_TOKENS` tokens!).
+    fn run_chunk_head(
         &mut self,
         tokens: &[usize],
-        want_head: bool,
+        head_count: usize,
         want_argmax: bool,
-    ) -> Result<Option<usize>, String> {
+    ) -> Result<Vec<usize>, String> {
         let batch = tokens.len();
-        if batch == 0 || batch > MAX_CHUNK || self.pos + batch > self.limit {
+        if batch == 0
+            || batch > MAX_CHUNK
+            || head_count > batch
+            || head_count > MAX_SPEC_TOKENS
+            || self.pos + batch > self.limit
+        {
             return Err("invalid GPU chunk or context full".into());
         }
         let ids_u32: Vec<u32> = tokens.iter().map(|&t| t as u32).collect();
@@ -787,11 +792,13 @@ impl GpuDecoder {
         let base_pos = self.pos as u32;
         let limit = self.limit as u32;
         let batch_u = batch as u32;
+        let head_u = head_count as u32;
+        let head_tok_off = (batch - head_count.max(1)) as u32;
         let inv_sqrt_d = (self.dim as f32).sqrt().recip();
 
         let off_embed = push_param(Params { p0: h, p1: batch_u, ..Default::default() });
         let off_norm = push_param(Params { p0: h, p1: 0, f0: self.eps, ..Default::default() });
-        let off_final_norm = push_param(Params { p0: h, p1: batch_u - 1, f0: self.eps, ..Default::default() });
+        let off_final_norm = push_param(Params { p0: h, p1: head_tok_off, f0: self.eps, ..Default::default() });
         let off_q = push_param(Params { p0: h, p1: h, p2: 0, p3: batch_u, ..Default::default() });
         let off_kv = push_param(Params { p0: 2 * kv, p1: h, p2: 0, p3: batch_u, ..Default::default() });
         let off_rope = push_param(Params { p0: h, p1: kv, p2: dim, p3: base_pos, p4: limit, p5: batch_u, ..Default::default() });
@@ -801,7 +808,7 @@ impl GpuDecoder {
         let off_up = push_param(Params { p0: m, p1: h, p2: 0, p3: batch_u, ..Default::default() });
         let off_silu = push_param(Params { p0: batch_u * m, ..Default::default() });
         let off_down = push_param(Params { p0: h, p1: m, p2: 1, p3: batch_u, ..Default::default() });
-        let off_head = push_param(Params { p0: self.vocab as u32, p1: h, p2: 0, p3: 1, ..Default::default() });
+        let off_head = push_param(Params { p0: self.vocab as u32, p1: h, p2: 0, p3: head_u.max(1), ..Default::default() });
         let off_am1 = push_param(Params { p0: self.vocab as u32, ..Default::default() });
         let off_am2 = push_param(Params::default());
 
@@ -884,7 +891,7 @@ impl GpuDecoder {
             }
         }
 
-        if want_head {
+        if head_count > 0 {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("prawn-head"),
@@ -892,28 +899,44 @@ impl GpuDecoder {
                 });
                 pass.set_pipeline(&self.p_rmsnorm);
                 pass.set_bind_group(0, &self.bg_final_norm, &[off_final_norm]);
-                pass.dispatch_workgroups(1, 1, 1);
+                pass.dispatch_workgroups(head_u, 1, 1);
 
-                pass.set_pipeline(if self.head_kind == GpuMatKind::Q4K {
-                    &self.p_gemv_q4k
+                if head_count == 1 {
+                    pass.set_pipeline(if self.head_kind == GpuMatKind::Q4K {
+                        &self.p_gemv_q4k
+                    } else {
+                        &self.p_gemv_q6k
+                    });
+                    pass.set_bind_group(0, &self.bg_head, &[off_head]);
+                    pass.dispatch_workgroups((self.vocab / 4) as u32, 1, 1);
                 } else {
-                    &self.p_gemv_q6k
-                });
-                pass.set_bind_group(0, &self.bg_head, &[off_head]);
-                pass.dispatch_workgroups((self.vocab / 4) as u32, 1, 1);
+                    pass.set_pipeline(if self.head_kind == GpuMatKind::Q4K {
+                        &self.p_gemm_q4k
+                    } else {
+                        &self.p_gemm_q6k
+                    });
+                    pass.set_bind_group(0, &self.bg_head, &[off_head]);
+                    pass.dispatch_workgroups((self.vocab / 4) as u32, head_u.div_ceil(4), 1);
+                }
 
                 if want_argmax {
                     pass.set_pipeline(&self.p_argmax1);
                     pass.set_bind_group(0, &self.bg_argmax1, &[off_am1]);
-                    pass.dispatch_workgroups(256, 1, 1);
+                    pass.dispatch_workgroups(256, head_u, 1);
 
                     pass.set_pipeline(&self.p_argmax2);
                     pass.set_bind_group(0, &self.bg_argmax2, &[off_am2]);
-                    pass.dispatch_workgroups(1, 1, 1);
+                    pass.dispatch_workgroups(1, head_u, 1);
                 }
             }
             if want_argmax {
-                enc.copy_buffer_to_buffer(&self.argmax_out_buf, 0, &self.argmax_readback, 0, 4);
+                enc.copy_buffer_to_buffer(
+                    &self.argmax_out_buf,
+                    0,
+                    &self.argmax_readback,
+                    0,
+                    (head_count * 4) as u64,
+                );
             } else {
                 enc.copy_buffer_to_buffer(
                     &self.logits_buf,
@@ -929,8 +952,9 @@ impl GpuDecoder {
         self.pos += batch;
         self.cached_tokens.extend_from_slice(tokens);
 
-        if want_head && want_argmax {
-            let slice = self.argmax_readback.slice(0..4);
+        if head_count > 0 && want_argmax {
+            let byte_len = (head_count * 4) as u64;
+            let slice = self.argmax_readback.slice(0..byte_len);
             let (tx, rx) = std::sync::mpsc::channel();
             slice.map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
@@ -940,13 +964,27 @@ impl GpuDecoder {
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())?;
             let data = slice.get_mapped_range();
-            let id = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
+            let mut ids = Vec::with_capacity(head_count);
+            for chunk in data.chunks_exact(4) {
+                ids.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as usize);
+            }
             drop(data);
             self.argmax_readback.unmap();
-            Ok(Some(id))
+            Ok(ids)
         } else {
             let _ = self.device.poll(wgpu::PollType::Wait);
-            Ok(None)
+            Ok(Vec::new())
+        }
+    }
+
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
+    pub fn rewind(&mut self, new_pos: usize) {
+        if new_pos < self.pos {
+            self.pos = new_pos;
+            self.cached_tokens.truncate(new_pos);
         }
     }
 
@@ -962,7 +1000,8 @@ impl GpuDecoder {
         let mut next_id = 0usize;
         for (i, chunk) in chunks.into_iter().enumerate() {
             let is_last = i == last_idx;
-            if let Some(id) = self.run_chunk(chunk, is_last, true)? {
+            let res = self.run_chunk_head(chunk, usize::from(is_last), true)?;
+            if let Some(&id) = res.first() {
                 next_id = id;
             }
         }
@@ -971,13 +1010,24 @@ impl GpuDecoder {
 
     /// Single decode step returning greedy next token ID with 4-byte GPU readback!
     pub fn step_argmax(&mut self, id: usize) -> Result<usize, String> {
-        self.run_chunk(&[id], true, true)?
+        self.run_chunk_head(&[id], 1, true)?
+            .into_iter()
+            .next()
             .ok_or_else(|| "missing argmax".into())
+    }
+
+    /// Speculative multi-token verification: runs `1..=MAX_SPEC_TOKENS` tokens in ONE GPU pass
+    /// (reading weights ONCE!) and returns the exact greedy argmax prediction for every position!
+    pub fn verify_argmax(&mut self, tokens: &[usize]) -> Result<Vec<usize>, String> {
+        if tokens.is_empty() || tokens.len() > MAX_SPEC_TOKENS {
+            return Err("invalid speculative batch size".into());
+        }
+        self.run_chunk_head(tokens, tokens.len(), true)
     }
 
     /// Single step returning full vocabulary f32 logits (for quality/KL-div verification!).
     pub fn step_logits(&mut self, id: usize) -> Result<Vec<f32>, String> {
-        self.run_chunk(&[id], true, false)?;
+        self.run_chunk_head(&[id], 1, false)?;
         let byte_len = (self.vocab * 4) as u64;
         let slice = self.logits_readback.slice(0..byte_len);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1102,6 +1152,33 @@ mod tests {
         gpu.reset();
         let batch_best = gpu.prefill_argmax(&prompt).unwrap();
         assert_eq!(seq_best, batch_best, "GPU chunked prefill argmax diverged from sequential");
+
+        // Verify multi-token speculative `verify_argmax` + `rewind` matches sequential step_argmax bit-for-bit!
+        let mut seq_gen = vec![batch_best];
+        let mut cur = batch_best;
+        for _ in 0..7 {
+            cur = gpu.step_argmax(cur).unwrap();
+            seq_gen.push(cur);
+        }
+        // 1) Full-match draft (K=6: [t0, t1, t2, t3, t4, t5] -> predicts [t1..t6])
+        gpu.reset();
+        let _t0 = gpu.prefill_argmax(&prompt).unwrap();
+        let base_pos = gpu.pos();
+        let preds_all = gpu.verify_argmax(&seq_gen[0..6]).unwrap();
+        assert_eq!(preds_all, seq_gen[1..7], "Speculative verify full-match diverged");
+
+        // 2) Partial-match draft + rewind (mismatch at index 2 -> keep 3 KV entries and continue)
+        gpu.reset();
+        let _ = gpu.prefill_argmax(&prompt).unwrap();
+        let mut bad_draft = seq_gen[0..5].to_vec();
+        bad_draft[3] = (bad_draft[3] + 1) % vocab; // corrupt draft[2]
+        let preds_part = gpu.verify_argmax(&bad_draft).unwrap();
+        assert_eq!(preds_part[0], seq_gen[1]);
+        assert_eq!(preds_part[1], seq_gen[2]);
+        assert_eq!(preds_part[2], seq_gen[3]); // detects mismatch at bad_draft[3]
+        gpu.rewind(base_pos + 3);
+        let resumed = gpu.step_argmax(seq_gen[3]).unwrap();
+        assert_eq!(resumed, seq_gen[4], "Post-rewind step diverged from sequential");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

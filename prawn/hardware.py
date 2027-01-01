@@ -7,6 +7,7 @@ without double-counting unified memory or starving foreground desktop apps.
 import ctypes as c
 import os
 import platform
+import re
 import subprocess
 import sys
 import uuid
@@ -46,6 +47,22 @@ NPU_SIGNATURES = (
 )
 
 
+def _parse_macos_vm_stat(text):
+    """Parse macOS `vm_stat` output and return reclaimable/available bytes."""
+    if not text:
+        return 0
+    page_size = 16384
+    m = re.search(r"page size of (\d+) bytes", text)
+    if m:
+        page_size = int(m.group(1))
+    avail_pages = 0
+    for key in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
+        km = re.search(rf"{re.escape(key)}:\s+(\d+)", text)
+        if km:
+            avail_pages += int(km.group(1))
+    return avail_pages * page_size
+
+
 def _memory_info():
     if sys.platform == "darwin":
         total = 0
@@ -56,11 +73,21 @@ def _memory_info():
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
         try:
-            lib = c.CDLL("/usr/lib/libSystem.B.dylib")
-            lib.os_proc_available_memory.restype = c.c_uint64
-            avail = int(lib.os_proc_available_memory())
-        except (OSError, AttributeError):
+            vm_out = subprocess.check_output(["vm_stat"], timeout=2, text=True)
+            avail = _parse_macos_vm_stat(vm_out)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            avail = 0
+        if avail <= 0:
+            try:
+                lib = c.CDLL("/usr/lib/libSystem.B.dylib")
+                lib.os_proc_available_memory.restype = c.c_uint64
+                avail = int(lib.os_proc_available_memory())
+            except (OSError, AttributeError):
+                avail = 0
+        if avail <= 0:
             avail = total // 2
+        if total > 0:
+            avail = min(avail, total)
         return total or avail, avail
     if os.name == "nt":
         class Memory(c.Structure):
@@ -124,8 +151,17 @@ def enumerate_gpus():
         if platform.machine().lower() in ("arm64", "aarch64"):
             tot_mib = total_ram() // MIB
             avail_mib = available_ram() // MIB
+            gpu_name = "Apple Silicon GPU"
+            try:
+                brand = subprocess.check_output(
+                    ["sysctl", "-n", "machdep.cpu.brand_string"], timeout=2, text=True
+                ).strip()
+                if brand:
+                    gpu_name = f"{brand} GPU" if "gpu" not in brand.lower() else brand
+            except (OSError, subprocess.SubprocessError):
+                pass
             gpus.append({
-                "name": "Apple Silicon GPU",
+                "name": gpu_name,
                 "vendor": "apple",
                 "kind": "apple_silicon",
                 "dedicated_mib": tot_mib,

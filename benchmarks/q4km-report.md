@@ -52,6 +52,26 @@ Single-submit Vulkan & DX12 compute engine (`engine/src/gpu.rs` + `engine/src/sh
 - **GPU Quality vs BF16 (211 tokens, full 130,560 vocab):** mean KL **`0.0316`** (even lower than CPU Q4KM's `0.0330` because GPU uses exact FP32 activations), p95 KL **`0.1359`**, max KL **`0.2343`**, logit cosine **`0.9893`**, top-1 agreement **`92.42%`**.
 - **VRAM footprint:** ~1.65 GiB weights + 168 MiB FP16 KV cache (4096 ctx) + < 10 MiB scratch ≈ **~1.9 GiB VRAM**, fitting cleanly inside 4 GB mobile GPUs (RTX 3050 Laptop class) while leaving headroom for desktop apps.
 
+### Lossless GPU Speculative Decoding (RX 7600 Vulkan, MiniCPM5-2B Q4KM, Zero Extra RAM)
+
+Multi-token single-submit GPU verification (`verify_argmax` up to `K=8`, `n=3..5` suffix n-gram drafter, exact KV rewind) verified bit-for-bit identical (`exact=True`) against standard greedy decoding:
+
+| Student Task | Tokens | Base Vulkan | Speculative Vulkan | Speedup | Exact Match |
+|---|---:|---:|---:|---:|---|
+| `edit_json_config` | 96 | 110.4 tok/s | **321.2 tok/s** | **2.91×** | **100% identical** |
+| `refactor_code` | 144 | 102.5 tok/s | **198.5 tok/s** | **1.94×** | **100% identical** |
+| `explain_beam` (free-form) | 40 | 126.5 tok/s | 123.5 tok/s | 0.98× | **100% identical** |
+| `write_binary_search` (free-form) | 41 | 130.2 tok/s | 130.1 tok/s | 1.00× | **100% identical** |
+
+## Apple Silicon Metal Q4KM Results (Apple M6, 32 GiB Unified Memory)
+
+Full details in `benchmarks/metal-q4km-m6.md` (native Metal kernels in `engine/metal/prawn_q4km.metal`, isolated `/tmp` execution with verified cleanup):
+
+- **Single-token decode:** **89.4 tok/s** (`p=32`), **87.9 tok/s** (`p=128`), **82.4 tok/s** (`p=512`) — ~123 GB/s sustained (~95% of base M6 bandwidth ceiling), **1,513 MiB** total physical unified memory.
+- **Prefill (`simdgroup_half8x8` MMA):** **656–706 tok/s** (`181 ms` for 128 tokens, `753 ms` for 512 tokens — 2.45× faster than scalar Metal GEMM).
+- **Speculative verification (`K=8` / `K=16` full 42L + `lm_head`):** **`20.88 ms`** for `K=8` (**191.6–383.1 tok/s** at 50–100% accept), **`30.95 ms`** for `K=16` (**258.5–516.9 tok/s** at 50–100% accept).
+- **Hardware auto-setup (`prawn/hardware.py`):** Verified live via `vm_stat` (`22,979 / 32,768 MiB` available -> recommends `metal` on `Apple M6 GPU`).
+
 ## Multi-Platform Auto-Setup & Resource Budgeting (`prawn/hardware.py`)
 
 First-launch hardware analysis automatically selects the best backend while keeping foreground apps responsive (`BELOW_NORMAL_PRIORITY_CLASS`, reserved CPU cores, VRAM headroom, and bounded GPU chunking):
@@ -61,11 +81,12 @@ First-launch hardware analysis automatically selects the best backend while keep
 | Desktop GPUs (RX 7600, RTX 3060/4060+, Arc) | Vulkan (DX12 fallback) | 32-tok GPU chunks, 1 GiB VRAM headroom | **Live verified on RX 7600 (107–124 tok/s)** |
 | Mobile GPUs (RTX 3050 4 GB, 4050, RX 6500M) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 512 MiB VRAM headroom | Unit-tested selection; device benchmark pending |
 | Capable iGPUs (Radeon 780M/890M, Intel Arc iGPU) | Vulkan (DX12 fallback) | 16-tok GPU chunks, 2 GiB RAM headroom | Unit-tested selection; device benchmark pending |
-| Apple Silicon MacBooks (M1–M6, 8 GB+) | Metal (via `wgpu`) | Unified single-pool budget, 2 GiB OS headroom | Unified memory tested; M-series Metal Q4KM run pending |
+| Apple Silicon MacBooks (M1–M6, 8 GB+) | Metal (`wgpu` / native Metal) | Unified single-pool budget, 2 GiB OS headroom | **Live verified on Apple M6 (89.4 tok/s base, 706 tok/s prefill, 383–517 tok/s spec ceiling)** |
 | Mobile NPUs (AMD XDNA, Intel AI Boost, Hexagon) | NPU probe → GPU/CPU fallback | Detects PCI/PnP NPU + DirectML, ready for NPU device test | Detection & fallback tested; native NPU graph test pending |
 | CPU-only / 6–8 GB laptops | Q4KM CPU (AVX-512/AVX2/NEON) | Reserves ≥50% logical cores, below-normal priority | **Live verified (31.8–35.4 tok/s desktop/AVX2 sim)** |
 
 ## Correctness Checks
 
-- `cargo test --offline` (AVX-512 VNNI & `PRAWN_FORCE_AVX2=1`): **8/8 passed** (scalar parity, batched GEMM == single-token GEMV, `.prawnq` roundtrip, KV prefix reuse, H5 cache).
+- `cargo test --offline`: **9/9 passed** (scalar parity, batched GEMM == single-token GEMV, `.prawnq` roundtrip, live RX 7600 GPU parity + speculative `verify_argmax` + KV rewind, KV prefix reuse, H5 cache).
+- `python -m unittest -v`: **56/56 passed** (including macOS `vm_stat` parsing and Apple M6 Metal selection).
 - `python engine/reference.py`: exact BF16 NumPy oracle passed, max absolute error **`5.09e-7`**.
