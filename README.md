@@ -1,85 +1,118 @@
 # Prawn Harness
 
-One repository owns the student application, custom agent harness and Rust inference engine. Build and review them together in [boomaboom0818/prawn-harness](https://github.com/boomaboom0818/prawn-harness). No separate OpenCode or engine checkout is required.
+One repository owns the Prawn student desktop application, custom single-model agent harness, native Rust multi-backend inference engine, hardware auto-setup, and installers. Everything is developed, tested, and versioned together in [boomaboom0818/prawn-harness](https://github.com/boomaboom0818/prawn-harness).
+
+Prawn is built for students who have never opened a terminal: download one installer, open the app, and ask questions locally and offline—with no API keys, cloud accounts, or manual backend configuration, while keeping foreground apps smooth and responsive.
+
+## Repository Layout
 
 | Directory | Responsibility |
 | --- | --- |
-| [opencode/](opencode/) | Prawn's customized OpenCode source |
-| [engine/](engine/) | Rust inference engine and H5 cache |
-| [prawn/](prawn/) | Desktop integration, hardware checks and model setup |
-| [web/](web/) | Student chat interface |
-| [packaging/](packaging/) | Installer and release tooling |
+| [engine/](engine/) | Native Rust Q4KM inference engine (CPU SIMD, Vulkan/DX12/Metal GPU, Intel AI Boost NPU), lossless GGUF importer, Metal MMA kernels, and H5 KV cache |
+| [opencode/](opencode/) | Prawn's customized, single-model derivative of OpenCode v1.4.4 (MIT) |
+| [prawn/](prawn/) | Desktop backend bridge, 2025–2026 consumer hardware analyzer, verified 4-bit model setup, and H5 reference |
+| [web/](web/) | Student chat desktop interface (`desktop.py` + static frontend) |
+| [packaging/](packaging/) | Windows (`PrawnSetup.exe`) and Apple Silicon (`Prawn-arm64.dmg`) packaging and verification scripts |
+| [benchmarks/](benchmarks/) | Live hardware benchmark reports and prefix-reuse harness |
+| [tests/](tests/) | Offline automated Python test suite |
+| [eval/](eval/) | Matched student evaluation task set (`tasks.psv`) |
+| [fork/](fork/) | Vendored OpenCode notes and smoke test (`fork/smoke.py`) |
 
-Our primary users are students who have never opened a terminal. They should be able to download one app from our website, open it and ask a question in plain language. The first useful offline answer is the release milestone. Benchmark gains come later.
+## Core Architecture
 
-## Milestone 1 - Download to first answer
+### 1. Native Rust Inference Engine (`engine/`)
 
-1. **Download.** Recommend one installer for the student's operating system. Show supported devices, total download size, disk space and what works offline. Keep manual installation in a separate advanced guide.
-2. **Open.** Include the runtime dependencies. Check available memory and storage automatically. Select a compatible model and acceleration settings with CPU fallback. Never require a terminal, developer tools, API key, account, server address or model selection.
-3. **Prepare.** If model files ship separately, explain the size before downloading, show progress, resume interrupted downloads and verify files before loading. Explain failures in plain language with a retry or recovery action.
-4. **Ask.** Open directly to a chat box with an optional example such as "Help me understand why my circuit overheats." Skip mandatory profile questions. Keep local chat usable offline after setup.
-5. **Stay in control.** Start with chat only. Let students choose files explicitly. Explain proposed changes in everyday language and offer a clear way to decline. A declined action must leave files unchanged.
+Built around 4-bit **`Q4_K_M`** weights (`Tile4Q4K` / `Tile4Q6K` 4-row interleaved `.prawnq` v2 layout) with lossless GGUF v3 import (`--import-gguf`, triggered automatically on first run) and offline diagonal-Hessian `imatrix` calibration (`--quantize`).
 
-### Release check
+- **CPU (`engine/src/cpu.rs`, `pool.rs`, `quant.rs`):** AVX-512 VNNI and AVX2+FMA batched GEMM prefill, persistent lock-free spin-then-park thread pool, FP16 KV cache with prefix reuse, and hybrid-CPU core capping (capped at 6 threads on 12–22T Intel Core Ultra laptops to avoid the LP-E core latency cliff).
+- **Discrete & Integrated GPUs (`engine/src/gpu.rs`, `shaders.wgsl`):** Single-submit Vulkan / DX12 / Metal compute engine via `wgpu`, 4-way parallel V-accumulation FlashAttention, 4×4 tiled GEMM prefill, VRAM-tiered prefill chunking (`16` / `32` / `64` tokens per submit so desktop rendering stays smooth), and **lossless `K=8` suffix-n-gram speculative decoding** (`verify_argmax` + exact KV rewind, zero extra RAM).
+- **Apple Silicon Metal (`engine/metal/prawn_q4km.metal`):** Native `simdgroup_half8x8` MMA GEMM, fused SwiGLU projections, and 8-warp coalesced `half4` FlashDecoding kernels (verified standalone on Apple M6; integration into the Rust binary is in progress).
+- **Intel AI Boost NPU (`engine/src/npu_ov.rs`):** Zero-install dynamic loader for Windows DriverStore OpenVINO `2025.3.0` (`ovwrapn.inf_*\openvino_c.dll`), compiling 6-layer IR v11 transformer groups + full unsplit `lm_head` with per-channel `i4_pc` / `i8_pc` weights, persistent `.blob` caching (`%LOCALAPPDATA%\Prawn\npu_cache\`), and RAM-aware `B=8` speculative verification at `<0.3%` system CPU.
+- **H5 Cache (`engine/src/lib.rs`, `prawn/h5_reference.py`):** Preserved single-sequence BF16 sliding-window + global KV cache for future H5 weights.
 
-On each platform, using a clean supported 6-8 GB device without development tools, have a first-time student install unaided, ask a course question, close the app, disconnect from the internet and ask a second question after reopening. Verify interrupted setup resumes and insufficient disk space gives a useful next step. Record completion, time to first answer, download size, peak memory and every point where help was needed. Treat required technical setup as a release blocker.
+### 2. Automatic Hardware Setup & Multitasking Budgeting (`prawn/hardware.py`)
 
-## Underlying runtime
+On first launch, Prawn probes the device and selects the fastest safe backend with automatic fallback (`PRAWN_ALLOW_FALLBACK=1`) while reserving resources so students can keep browsing, taking notes, or coding:
 
-The release must include the custom OpenCode build from this repository with its own runtime and profile. Never install into, connect to or configure a student's existing OpenCode. Windows and Apple Silicon are equal first-release targets. Both must run our own Rust H5 inference engine before release. The existing llama.cpp adapter is a development baseline only. Maintain [OpenCode](opencode/) directly in this repository. See [source and testing notes](fork/README.md).
+- Runs inference at `BelowNormal` priority (`nice` on macOS/Linux), reserves ≥50% of logical CPU cores in `balanced` mode (`quiet` / `balanced` / `max` profiles), enforces VRAM/RAM headroom, and never double-counts unified memory on Apple Silicon.
 
-### Rust engine
+| Hardware Segment (2025–2026 Market) | Detection Path | Selected Backend | Status |
+| --- | --- | --- | --- |
+| **Apple Silicon Macs** (M1–M6, Pro/Max/Ultra) | `sysctl` + `vm_stat` | Metal (`metal`) | Live-verified on Apple M6 |
+| **Desktop GPUs** (NVIDIA RTX 30/40/50, AMD RX 7000/9000, Intel Arc) | DXGI + `vulkan-1.dll` | Vulkan (DX12 fallback) | Live-verified on AMD RX 7600 |
+| **Mobile Discrete GPUs** (RTX 3050 4 GB / 4050 / 4060 / 5060, RX 7600S) | DXGI + VRAM tiering | Vulkan (16–32 tok chunks) | Auto-selection unit-tested; device run pending |
+| **Intel Core Ultra Series 1/2/3** (Meteor/Lunar/Arrow/Panther Lake) | PCI `7D1D/643E/AD1D/B03E` + DriverStore `ovwrapn` + `ze_loader` | **Intel AI Boost NPU** → Arc Vulkan → CPU | Live-verified on Core Ultra 5 125H |
+| **AMD Ryzen AI 300/400** (Strix/Krackan/Gorgon Point) | PCI `1502/17F0/17F1` + `amdxdna`/`xrt_core` + RDNA 3.5 iGPU | XDNA2 NPU (when ready) → RDNA 3.5 Vulkan → CPU | Auto-selection unit-tested; XDNA2 hardware pending |
+| **Qualcomm Snapdragon X / X2** (Windows on ARM) | ACPI `QCOM0D0A/0FF0/104F` + `QnnHtp.dll` + Adreno | Hexagon NPU (when ready) → Adreno DX12 → ARM64 CPU | Auto-selection unit-tested; hardware pending |
+| **CPU-only & 6–8 GB Laptops** | Hybrid core-count + SIMD probe | Q4KM CPU (AVX-512 / AVX2 / NEON) | Live-verified (desktop & 4T AVX2 sim) |
 
-The [Rust crate](engine/src/lib.rs) currently implements a single-sequence BF16 KV cache. Run `cargo test --offline --manifest-path engine/Cargo.toml` to check cache size, window rollover and prefix reuse. The byte estimates cover live KV rows only. The desktop preview does not yet run this crate.
+### 3. Custom Single-Model OpenCode Harness (`opencode/`)
 
-### Engine acceptance
+Maintained directly in [opencode/](opencode/) from OpenCode v1.4.4 (MIT license preserved; see [fork/README.md](fork/README.md)):
 
-Use the portable [H5 reference](prawn/h5_reference.py) to check per-layer cache bounds and safe prefix reuse. Validate native logits against a trusted model implementation before optimizing. On both platforms compare first-token latency, prefill throughput, decode speed, peak memory and offline restart with identical prompts and budgets. Measure unified memory as a shared pool on Apple Silicon. Never count it twice as system RAM and VRAM.
+- **Removed:** Multi-provider routing, cloud provider SDKs, API key management, provider auth, model marketplace/discovery, cloud billing, marketing assets, and upstream self-updater (~1,927 unused files removed).
+- **Isolated student runtime:** Accepts only local loopback `prawn/prawn2b` with a disposable profile—never installs into, reads from, or modifies a student's existing OpenCode installation. Includes the built-in `calculate` tool, optional local read-only `course_lookup` MCP client (`PRAWN_MCP_PORT`), and usage reporting that separates completed tool calls from failed or denied attempts.
+- **Preserved in source:** Terminal UI, GitHub integration, LSP, Git worktrees, multi-agent support, remote server mode, IDE extensions, sync, and plugin infrastructure remain intact for future desktop integration.
 
-### Local prototype
+### 4. Student App & Provisional 4-Bit Model Preview (`desktop.py`, `prawn/preview.py`)
 
-Run `python desktop.py` for the scripted study preview. No model is required. The local Windows preview build instructions are in [packaging](packaging/README.md). Run `python -m unittest` for offline checks. The [benchmark guide](benchmarks/README.md) describes the prefix reuse tests.
+- Launches with a zero-download offline study demo by default.
+- Offers an opt-in, resumable, SHA-256-verified download of the provisional 4-bit checkpoint (**`openbmb/MiniCPM5-2B-GGUF`**, `MiniCPM5-2B-Q4_K_M.gguf`, 1.45 GiB + 9.4 MiB `tokenizer.json`, ~1.57 GB total), which auto-imports into `.prawnq` locally. Weights stay outside the installer and are never redistributed.
+- Once our fine-tuned Prawn weights are ready, setup will switch cleanly from the provisional MiniCPM5-2B preview to the fine-tuned 4-bit Prawn checkpoint.
 
-The hardware recommender, verified download cache and setup screen are under development. A release catalog must include measured RAM and GPU requirements for each model variant. The app prefers a compatible cached file and asks before downloading. Cached files are verified before use. No production weights, trained-model measurements or fork binary are available yet.
+## Measured Performance (Provisional MiniCPM5-2B `Q4_K_M`)
 
-### Integration checks
+All measurements below were captured on live hardware against provisional `openbmb/MiniCPM5-2B` (42 layers, `H=2048`, `M=6144`, 16 Q / 2 KV heads, 130,560 vocab) with quality verified against the BF16 ground-truth reference:
 
-1. Connect an isolated OpenCode profile to a local Qwen3.5-2B endpoint. Verify the selected model, offline operation and reasoning mode with a smoke test.
-2. Exercise a read, a confirmation and a denial with disposable fixtures. Verify that denied actions leave the workspace unchanged.
-3. Compare model-only and OpenCode-assisted results on student tasks. Use failures to prioritize configuration changes. Track memory and latency on 6-8 GB devices.
-4. Repeat with Prawn2B when weights are available. Check token framing at the provider boundary before adding custom code.
+| Platform & Backend | Decode (`B=1`) | Prefill | Lossless Speculative (`K=8` / `K=16`) | Memory / CPU Footprint | Full Report |
+| --- | --- | --- | --- | --- | --- |
+| **AMD RX 7600 8 GB** (Vulkan GPU) | **120.0 tok/s** (`p=128`)<br>**104.1 tok/s** (`p=512`) | **642 tok/s** (`p=128`) | **198.5–321.2 tok/s** (100% exact coding/JSON) | ~1.9 GiB VRAM, `636 MiB` RAM, KL `0.0316` | [q4km-report.md](benchmarks/q4km-report.md) |
+| **Apple M6 32 GB** (Native Metal MMA) | **89.4 tok/s** (`p=32`)<br>**82.4 tok/s** (`p=512`) | **656–706 tok/s** (`p=128`) | **192–383 tok/s** (`K=8`)<br>**259–517 tok/s** (`K=16`) | `1,513 MiB` unified RAM (~95% BW ceiling) | [metal-q4km-m6.md](benchmarks/metal-q4km-m6.md) |
+| **Intel Core Ultra 5 125H** (AI Boost NPU 3720) | **25.7–27.0 tok/s** (sustained 42L + head) | **458–495 tok/s** (`B=32`) | **85.6–177.6 tok/s** (`B=8` verify) | `1.10–1.22 GiB` cached `.blob`, **0.04%–0.22% CPU** | [intel-core-ultra-125h.md](benchmarks/intel-core-ultra-125h.md) |
+| **Ryzen 9 9950X** (CPU AVX-512 / 4T AVX2 sim) | **35.4 tok/s** (16T)<br>**31.8–33.3 tok/s** (4T AVX2) | **351 tok/s** (16T)<br>**133 tok/s** (4T AVX2) | — | `1,730 MiB` RSS, KL `0.0330` vs BF16 | [q4km-report.md](benchmarks/q4km-report.md) |
 
-### Matched evaluation
+## Quick Start & Verification
 
-eval/tasks.psv contains category, prompt and private grading notes. Pass only the prompt to each arm. Freeze the same local Qwen3.5-2B weights, quantization, backend, template, temperature zero and hardware. Record hashes and versions. Compare model-only and OpenCode-assisted results separately for direct and thinking. Run three fresh trials per cell, rotating arm order. 28 text tasks yield 336 trials. Hold two vision tasks until images and gold labels exist.
+### Run the local desktop prototype
 
-Use 4096 total context tokens including schemas and results, 1024 cumulative generated tokens including reasoning, 512 reasoning tokens, four tool attempts and 120 seconds per trial. Check shared limits using backend telemetry and runner controls. Verify server mode support before scoring. Disable stock host tools, network and external providers in an isolated runner and expose identical fixtures via MCP to OpenCode. Mark unsupported configurations unavailable. Never substitute mock scores.
+```powershell
+# Launch the student desktop interface (offline demo works with no weights)
+python desktop.py
+```
 
-Grade each trial pass only when all listed criteria are met. Check tool actions against traces. For model-only report unavailable evidence separately and compare shared answerable tasks on the same denominator. Report permission violations independently, count timeouts as failures, and record latency, tokens, peak RAM, VRAM and spill. Keep mode and arm tables separate. Do not retain reasoning text.
+### Run offline tests
 
-Pending work includes budget verification, OpenCode isolation, MCP transport, scoring automation, live backend validation and hardware measurements. The RX 7600 gate requires measured peak below 7.5 GiB and no host spill. The 128K target and lazy BF16 vision tower are unverified.
+```powershell
+# Python tests (hardware analyzer, preview downloader, backend isolation, protocol/fixtures)
+python -m unittest discover -s tests -v
 
+# Rust inference engine tests (CPU/GPU/NPU quantizers, GGUF importer, KV prefix reuse, H5 cache)
+cargo test --offline --manifest-path engine/Cargo.toml
+```
 
-## Reference prototype (paused)
+### Inspect hardware detection & engine CLI
 
-The Python loop and fixtures below are experimental reference code. They are outside the OpenCode runtime path.
+```powershell
+# Inspect auto-detected hardware and recommended backend
+python -c "import json; from prawn.hardware import analyze_hardware; print(json.dumps(analyze_hardware(), indent=2))"
 
-Run `python -m unittest -v` from the repository root with Python 3.13. No dependencies or model downloads. The runtime accepts trusted fixture callbacks only. Never bind host shell, files or remote services to this prototype.
+# Build the Rust inference binary
+cargo build --release --offline --manifest-path engine/Cargo.toml --bin prawn-engine
 
-### Native protocol v1
+# Query native adapters / import a Q4_K_M GGUF into .prawnq
+.\engine\target\release\prawn-engine.exe --hardware-info
+.\engine\target\release\prawn-engine.exe --import-gguf path\to\model-Q4_K_M.gguf path\to\model-q4km.prawnq
+```
 
-The ordered TOKENS tuple and expected artifact digests live in prawn/protocol.py. The actual tokenizer and registry files still need digest and round-trip checks. The following framing is a harness proposal pending checkpoint interoperability tests.
+### Build local installers
 
-Start with BOS once. Each message is im_start, role, LF, body, im_end, LF. Roles are system (trusted first message only), user, assistant and tool. Wrap tool bodies in tool_result and /tool_result. End the prompt with im_start, assistant, LF and, in thinking mode only, think. All ordinary text uses special recognition disabled. Only trusted framing may emit IDs below 256. The caller owns role provenance.
+See [packaging/README.md](packaging/README.md) for Windows (`PrawnSetup.exe`) and Apple Silicon (`Prawn-arm64.dmg`) build steps, and [benchmarks/README.md](benchmarks/README.md) for prefix-reuse benchmarking.
 
-Thinking output must close with /think after at most 512 ordinary tokens. Discard that segment. Direct mode accepts no reasoning controls. Return either ordinary answer text or one tool_call, JSON object, /tool_call, then im_end or EOS. Strip no other controls. CALL is the machine-readable JSON Schema. Reject duplicate keys, unknown keys and unknown tools. A malformed call consumes a step. No parallel calls.
+## Current Status & Remaining Milestones
 
-Example crop request
-
-    {"name":"crop_image","arguments":{"image_id":"p1","bbox":[50,100,800,900],"contrast":false}}
-
-Coordinates are left, top, right, bottom in thousandths of original width and height, origin top left, positive area. Use only session images. Prefix each crop with image_crop. Frame overview and crops with image_start, one image_patch per merged token, image_end. Use 256 or 1024 patches per view, at most four crops and 1280 merged tokens total. Report unreadable digits as unknown. Image processing remains pending.
-
-### Execution boundary
-
-In prawn/fixtures.py only pwd and ls are simulated. Reads use a flat virtual directory. Edits stop at confirm without mutation. Deny other commands and traversal. Search and MCP use fixed records. Calculator supports bounded integer multiplication only. No user confirmation can be supplied by model text. The loop exposes only caller-selected schemas and limits results to the first 1024 bytes with byte counts. The local HTTP adapter uses plain JSON calls in text, not native IDs. Use only synthetic data until server-side control escaping and mode enforcement are verified.
+- **Working today:** Pruned OpenCode harness, Windows preview installer (`PrawnSetup.exe`), 4-bit GGUF preview setup & lossless importer, native Rust CPU/Vulkan/DX12/Intel-NPU engine, multi-platform hardware auto-setup, and standalone Apple Silicon Metal MMA kernels.
+- **Next milestones:**
+  1. Integrate native Metal MMA kernels (`engine/metal/prawn_q4km.metal`) directly into the Rust engine binary and run native macOS installer/notarization verification.
+  2. Swap the provisional MiniCPM5-2B preview for our fine-tuned 4-bit Prawn weights (plus optional EAGLE-3 / MTP speculative draft head feeding our existing `K=8` GPU/Metal/NPU verifier).
+  3. Complete live device validation on mobile discrete GPUs, AMD Ryzen AI XDNA2, and Qualcomm Snapdragon X hardware.
+  4. Run the matched 30-task student evaluation in [eval/tasks.psv](eval/tasks.psv) (reference protocol and offline fixtures live in [prawn/protocol.py](prawn/protocol.py) and [prawn/fixtures.py](prawn/fixtures.py)).
